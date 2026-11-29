@@ -173,7 +173,9 @@
       "yellowgrid_raspuns_invalid": "YellowGrid returned an invalid response. See the diagnostic file in /config.",
       "yellowgrid_config_indisponibila": "YellowGrid configuration service is unavailable. See the local diagnostic for the HTTP status.",
       "yellowgrid_conexiune_esuata": "YellowGrid connection failed. See the diagnostic in /config for the stage and HTTP status.",
-      "yellowgrid_eroare_neasteptata": "Unexpected YellowGrid error. See the diagnostic report in /config."
+      "yellowgrid_eroare_neasteptata": "Unexpected YellowGrid error. See the diagnostic report in /config.",
+      "eon_date_respinse": "E.ON rejected the login credentials (6101). Check username and password; avoid repeated attempts.",
+      "eon_limita_incercari": "E.ON login attempts limit reached (6068). Wait for the account to be unlocked before trying again."
     },
     "abort": {
       "already_configured": "This account is already configured.",

@@ -304,6 +304,9 @@ async def async_setup_entry(
             are_contor = bool(contoare and (contoare[0].get("SerieContor") or ((contoare[0].get("to_Cadran") or [{}])[0].get("RegisterCode"))))
             if are_contor:
                 entitati.append(ButonTrimiteIndexMyElectrica(coordonator, cont))
+    elif coordonator.data and coordonator.data.furnizor == "hidro_prahova":
+        for cont in coordonator.data.conturi:
+            entitati.append(ButonTrimiteIndexHidroPrahova(coordonator, cont))
     elif coordonator.data and coordonator.data.furnizor == "apa_canal":
         for cont in coordonator.data.conturi:
             entitati.append(ButonTrimiteIndexApaCanal(coordonator, cont))
@@ -1357,3 +1360,43 @@ class ButonTrimiteIndexPremier(EntitateUtilitatiRomania, ButtonEntity):
             raise HomeAssistantError(str(err)) from err
         finally:
             self._busy = False
+
+
+class ButonTrimiteIndexHidroPrahova(EntitateUtilitatiRomania, ButtonEntity):
+    _attr_icon = "mdi:send-circle"
+    _attr_name = "Trimite index"
+
+    def __init__(self, coordonator, cont):
+        super().__init__(coordonator)
+        from .sensor import info_device_hidro_prahova
+        self.cont = cont
+        self._attr_device_info = info_device_hidro_prahova(coordonator.intrare.entry_id, cont)
+        baza = f"{coordonator.intrare.entry_id}_hidro_prahova_{cont.id_cont}"
+        self._attr_unique_id = f"{baza}_trimite_index"
+        self._number_unique_id = f"{baza}_index_de_transmis"
+
+    @property
+    def available(self):
+        return super().available and _citire_permisa_curenta(self.coordinator, self.cont.id_cont)
+
+    async def async_press(self):
+        if not self.available:
+            raise HomeAssistantError("Perioada de transmitere nu este activă.")
+        entity_id = er.async_get(self.hass).async_get_entity_id("number", DOMENIU, self._number_unique_id)
+        stare = self.hass.states.get(entity_id) if entity_id else None
+        try:
+            valoare = float(stare.state)
+            if not valoare.is_integer() or not 0 <= valoare <= 99999999:
+                raise ValueError()
+            index = int(valoare)
+        except (AttributeError, TypeError, ValueError) as err:
+            raise HomeAssistantError("Introduceți un index întreg valid.") from err
+        try:
+            await self.coordinator.client.async_transmite_index(self.cont.id_cont, index)
+        except Exception as err:
+            from .furnizori.hidro_prahova import EroareApiHidroPrahova
+            if isinstance(err, EroareApiHidroPrahova):
+                raise HomeAssistantError(str(err)) from err
+            raise
+        persistent_notification.async_create(self.hass, f"Indexul **{index}** a fost confirmat de portal.", title="Utilități România – Hidro Prahova", notification_id=f"{self.unique_id}_rezultat")
+        await self.coordinator.async_request_refresh()

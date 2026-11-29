@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from html import unescape
+import asyncio
+from decimal import Decimal, InvalidOperation
 import json
 import logging
 import re
@@ -34,6 +36,10 @@ USER_AGENT = (
 )
 
 
+class SesiuneExpirataHidroPrahova(Exception):
+    """Sesiune expirată; fluxul de citire trebuie reluat integral."""
+
+
 class EroareApiHidroPrahova(Exception):
     pass
 
@@ -50,11 +56,13 @@ class EroareRaspunsHidroPrahova(EroareApiHidroPrahova):
     pass
 
 
-def _debug_hph(etapa: str, **date: Any) -> None:
-    try:
-        _LOGGER.debug("[HIDRO PRAHOVA DIAG] %s: %s", etapa, json.dumps(date, ensure_ascii=False, default=str))
-    except Exception:
-        _LOGGER.debug("[HIDRO PRAHOVA DIAG] %s: %s", etapa, date)
+def _debug_hph(eveniment: str, /, **date: Any) -> None:
+    # Nu publicăm identificatori, fragmente HTML sau tokenuri în loguri.
+    permise = {"metoda", "campuri", "status_page_len", "pare_login", "are_contracte",
+               "numar", "raspuns_valid", "citire_index_permisa", "zile_pana_citire_index",
+               "http", "etapa", "rezultat", "incercare", "eroare"}
+    sigure = {k: v for k, v in date.items() if k in permise or k.startswith("numar_") or k.endswith("_len")}
+    _LOGGER.debug("[HIDRO PRAHOVA DIAG] %s: %s", eveniment, json.dumps(sigure, ensure_ascii=False, default=str))
 
 
 def _curata_text(valoare: Any) -> str:
@@ -72,7 +80,7 @@ def _pare_login(pagina: str) -> bool:
     text = _curata_text(pagina).lower()
     if not text:
         return False
-    return "autentificare" in text and "utilizator" in text and "parola" in text and "servicii online" in text
+    return ("autentificare" in text and "utilizator" in text and "parola" in text and "servicii online" in text) or bool(re.search(r"<input\b[^>]*type\s*=\s*[\"']?password\b", pagina, re.I))
 
 
 async def _citeste_text(raspuns: aiohttp.ClientResponse) -> str:
@@ -691,16 +699,18 @@ class ClientApiHidroPrahova:
         try:
             async with self._sesiune.get(url, headers=self._headers(referer=referer), timeout=aiohttp.ClientTimeout(total=30)) as raspuns:
                 text = await _citeste_text(raspuns)
+                _debug_hph("raspuns portal", metoda="GET", http=raspuns.status, etapa=url.split("action=")[-1])
+                if necesita_login and (raspuns.status == 401 or _pare_login(text)):
+                    self._autentificat = False
+                    _debug_hph("sesiune expirata", metoda="GET")
+                    raise SesiuneExpirataHidroPrahova()
                 if raspuns.status >= 400:
                     raise EroareRaspunsHidroPrahova(f"Hidro Prahova a returnat HTTP {raspuns.status} pentru {url}")
-                if necesita_login and _pare_login(text):
-                    self._autentificat = False
-                    raise EroareAutentificareHidroPrahova("Sesiunea Hidro Prahova a expirat")
                 return text
         except EroareApiHidroPrahova:
             raise
         except aiohttp.ClientError as err:
-            raise EroareConectareHidroPrahova(f"Eroare de conectare la Hidro Prahova: {err}") from err
+            raise EroareConectareHidroPrahova(f"Eroare de conectare la Hidro Prahova: {type(err).__name__}") from err
         except TimeoutError as err:
             raise EroareConectareHidroPrahova("Timeout la Hidro Prahova") from err
 
@@ -715,57 +725,111 @@ class ClientApiHidroPrahova:
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as raspuns:
                 text = await _citeste_text(raspuns)
+                _debug_hph("raspuns portal", metoda="POST", http=raspuns.status, etapa=url.split("action=")[-1])
+                if necesita_login and (raspuns.status == 401 or _pare_login(text)):
+                    self._autentificat = False
+                    _debug_hph("sesiune expirata", metoda="POST")
+                    raise SesiuneExpirataHidroPrahova()
                 if raspuns.status >= 400:
                     raise EroareRaspunsHidroPrahova(f"Hidro Prahova a returnat HTTP {raspuns.status} pentru {url}")
-                if necesita_login and _pare_login(text):
-                    self._autentificat = False
-                    raise EroareAutentificareHidroPrahova("Sesiunea Hidro Prahova a expirat")
                 return text
         except EroareApiHidroPrahova:
             raise
         except aiohttp.ClientError as err:
-            raise EroareConectareHidroPrahova(f"Eroare de conectare la Hidro Prahova: {err}") from err
+            raise EroareConectareHidroPrahova(f"Eroare de conectare la Hidro Prahova: {type(err).__name__}") from err
         except TimeoutError as err:
             raise EroareConectareHidroPrahova("Timeout la Hidro Prahova") from err
 
     async def async_login(self) -> None:
+        self._autentificat = False
+        _debug_hph("login start")
         login_html = await self._get(URL_LOGIN, necesita_login=False)
         if not login_html:
-            raise EroareConectareHidroPrahova("Pagina de login Hidro Prahova nu a putut fi citită")
+            raise EroareConectareHidroPrahova("Pagina de login Hidro Prahova este goală")
+        # Un formular necunoscut nu dovedește că parola este greșită.
+        if not _pare_login(login_html):
+            if "clienti_ace" in login_html and "logout" in login_html.lower():
+                self._autentificat = True
+                _debug_hph("login sesiune existenta")
+                return
+            raise EroareRaspunsHidroPrahova("Formularul de autentificare nu a fost identificat")
+        variante = _variante_payload_login(login_html, self._utilizator, self._parola)
+        payload = {**variante[0], "bcontinuare": "CONTINUA", "submit": "CONTINUA"}
+        # Nu trimitem credențialele în URL (GET).
+        pagina = await self._post(URL_STATUS, payload, referer=URL_LOGIN, necesita_login=False)
+        text = _curata_text(pagina).lower()
+        if not _pare_login(pagina) and ("clienti_ace" in pagina or "logout" in pagina.lower()):
+            self._autentificat = True
+            _debug_hph("login rezultat", rezultat="succes", metoda="POST")
+            return
+        _debug_hph("login rezultat", rezultat="neconfirmat", pare_login=_pare_login(pagina))
+        if re.search(r"(?:utilizator|parol[ăa]|credentiale).{0,35}(?:incorect|invalid|gresit|greșit)", text):
+            raise EroareAutentificareHidroPrahova("Credentialele Hidro Prahova au fost respinse")
+        raise EroareConectareHidroPrahova("Autentificarea Hidro Prahova nu a putut fi confirmată")
 
-        for payload in _variante_payload_login(login_html, self._utilizator, self._parola):
-            payload_final = {**payload, "bcontinuare": "CONTINUA", "submit": "CONTINUA"}
-            pagini_incercate: list[tuple[str, str]] = []
+    async def async_cu_recuperare(self, operatie, *args):
+        for incercare in (1, 2):
             try:
-                pagini_incercate.append(("POST", await self._post(URL_STATUS, payload_final, referer=URL_LOGIN, necesita_login=False)))
-            except EroareApiHidroPrahova:
-                pass
+                return await operatie(*args)
+            except SesiuneExpirataHidroPrahova:
+                _debug_hph("recuperare sesiune", incercare=incercare)
+                if incercare == 2:
+                    raise EroareConectareHidroPrahova("Sesiunea expiră și după reautentificare") from None
+                await self.async_login()
+                _debug_hph("recuperare sesiune", rezultat="succes")
 
-            try:
-                async with self._sesiune.get(
-                    URL_STATUS,
-                    headers=self._headers(referer=URL_LOGIN),
-                    params=payload_final,
-                    timeout=aiohttp.ClientTimeout(total=30),
-                ) as raspuns:
-                    pagini_incercate.append(("GET", await _citeste_text(raspuns)))
-            except (aiohttp.ClientError, TimeoutError):
-                pass
+    async def _formular_index(self, id_cont: str) -> dict[str, str]:
+        pagina = await self._get(URL_CITIRI, referer=URL_STATUS)
+        select = re.search(r'<select\b[^>]*name=["\']id_client_ace["\'][^>]*>(.*?)</select>', pagina, re.I | re.S)
+        if not select:
+            raise EroareRaspunsHidroPrahova("Formularul de citiri nu este disponibil")
+        optiuni = [_atribute_tag(m.group(1)).get("value", "") for m in re.finditer(r"<option\b([^>]*)>", select.group(1), re.I)]
+        optiuni = [v for v in optiuni if v.isdigit()]
+        # ID-ul din selector poate diferi de ID-ul tehnic al contractului.
+        for optiune in sorted(set(optiuni), key=lambda v: v != id_cont):
+            pagina = await self._get(URL_CITIRI, referer=URL_STATUS)
+            detalii = await self._post(URL_CITIRI_POST, {"hash": _extrage_hash(pagina) or "", "id_client_ace": optiune}, referer=URL_CITIRI)
+            formular = re.search(r'<form\b[^>]*name=["\']form_citiri["\'][^>]*>(.*?)</form>', detalii, re.I | re.S)
+            if not formular:
+                continue
+            campuri = _extrage_campuri_formular(formular.group(1))
+            if campuri.get("id_client") != id_cont and optiune != id_cont:
+                continue
+            if campuri.get("step") != "3" or not re.search(r'<button\b[^>]*value=["\']Salveaza["\']', formular.group(1), re.I):
+                raise EroareRaspunsHidroPrahova("Perioada de transmitere nu este disponibilă")
+            if len([k for k in campuri if k.startswith("index_n_")]) != 1:
+                raise EroareRaspunsHidroPrahova("Transmiterea pentru mai multe contoare nu este încă validată")
+            if re.search(r'<input\b[^>]*name\s*=\s*["\']index_n_[^>]*(?:disabled|readonly)', formular.group(1), re.I):
+                raise EroareRaspunsHidroPrahova("Indexul nu poate fi modificat")
+            return campuri
+        raise EroareRaspunsHidroPrahova("Contractul nu a fost identificat în formularul de citiri")
 
-            for metoda, pagina in pagini_incercate:
-                _debug_hph(
-                    "login incercare",
-                    metoda=metoda,
-                    campuri=[cheie for cheie in payload.keys()],
-                    status_page_len=len(pagina or ""),
-                    pare_login=_pare_login(pagina),
-                    are_contracte="clienti_ace" in (pagina or ""),
-                )
-                if pagina and not _pare_login(pagina) and ("clienti_ace" in pagina or "logout" in pagina or "Facturi" in _curata_text(pagina)):
-                    self._autentificat = True
-                    return
-
-        raise EroareAutentificareHidroPrahova("Credentialele Hidro Prahova nu au fost acceptate sau formularul de login s-a schimbat")
+    async def async_transmite_index(self, id_cont: str, index: int) -> None:
+        _debug_hph("index start")
+        campuri = await self.async_cu_recuperare(self._formular_index, id_cont)
+        cheie = next(k for k in campuri if k.startswith("index_n_"))
+        sufix = cheie.removeprefix("index_n_")
+        try:
+            vechi = Decimal(campuri["index_v_" + sufix])
+            constanta = Decimal(campuri["constanta_" + sufix])
+            nou = Decimal(index)
+            if not all(v.is_finite() for v in (vechi, constanta, nou)) or nou < vechi or constanta <= 0:
+                raise ValueError()
+            consum = (nou - vechi) * constanta
+        except (KeyError, InvalidOperation, ValueError) as err:
+            raise EroareRaspunsHidroPrahova("Index sau constantă de contor invalidă") from err
+        campuri.update({cheie: str(index), "consum_n_" + sufix: str(consum),
+                        "consum_facturat_" + sufix: str(consum), "submit": "Salveaza"})
+        _debug_hph("index validat")
+        try:
+            raspuns = await self._post(URL_CITIRI_POST, campuri, referer=URL_CITIRI_POST)
+        except (SesiuneExpirataHidroPrahova, EroareApiHidroPrahova) as err:
+            _debug_hph("index rezultat", rezultat="incert", eroare=type(err).__name__)
+            raise EroareRaspunsHidroPrahova("Salvarea nu a fost confirmată. Verifică portalul înainte de a repeta.") from err
+        if not re.search(r"Citirile pentru .+? au fost salvate", _curata_text(raspuns), re.I):
+            _debug_hph("index rezultat", rezultat="neconfirmat")
+            raise EroareRaspunsHidroPrahova("Portalul nu a confirmat salvarea. Verifică înainte de a repeta.")
+        _debug_hph("index rezultat", rezultat="salvat")
 
     async def async_validate_credentials(self) -> dict[str, Any]:
         await self.async_login()
@@ -854,7 +918,7 @@ class ClientApiHidroPrahova:
                 continue
             try:
                 fisa_test = await self._post(URL_FISA_POST, _payload_interval_din_formular(pagina_fisa_form, candidat, hash_fisa), referer=URL_FISA)
-            except EroareApiHidroPrahova:
+            except EroareRaspunsHidroPrahova:
                 continue
             if _este_raspuns_fisa_valid(fisa_test):
                 rezumat_test = _extrage_rezumat_fisa(fisa_test)
@@ -896,8 +960,8 @@ class ClientApiHidroPrahova:
                     numar_facturi=len(facturi_emise),
                     mostra_text=_curata_text(facturi_html)[:300] if not facturi_emise else "",
                 )
-            except EroareApiHidroPrahova:
-                _LOGGER.debug("Nu s-au putut citi facturile emise Hidro Prahova pentru clientul %s", id_client, exc_info=True)
+            except EroareRaspunsHidroPrahova:
+                _debug_hph("sectiune indisponibila")
 
             fisa_html = ""
             rezumat: dict[str, Any] = {}
@@ -930,8 +994,8 @@ class ClientApiHidroPrahova:
                         hash_prefix=(hash_fisa_actual or "")[:8],
                         mostra_text=_curata_text(fisa_html)[:300],
                     )
-            except EroareApiHidroPrahova:
-                _LOGGER.debug("Nu s-a putut citi fisa financiara Hidro Prahova pentru clientul %s", id_client, exc_info=True)
+            except EroareRaspunsHidroPrahova:
+                _debug_hph("sectiune indisponibila")
 
             facturi = _reconciliaza_facturi_hidro_prahova(facturi_emise, facturi_fisa)
             _debug_hph(
@@ -950,12 +1014,17 @@ class ClientApiHidroPrahova:
             nume_client = str(rezumat.get("nume_client") or client.get("nume") or f"Client {id_client}").strip()
             toate_facturile.extend(facturi)
 
+            status_cont = dict(status_citire)
             try:
                 citiri_form = await self._get(URL_CITIRI, referer=URL_FISA_POST if fisa_html else URL_FACTURI_POST)
                 hash_citiri = _extrage_hash(citiri_form) or hash_client
                 payload_citiri = _payload_interval_din_formular(citiri_form, id_client, hash_citiri)
                 citiri_html = await self._post(URL_CITIRI_POST, payload_citiri, referer=URL_CITIRI)
                 pagini[f"citiri_{id_client}"] = citiri_html
+                campuri_citire = _extrage_campuri_formular(citiri_html)
+                if campuri_citire.get("step") == "3" and re.search(r'<button\b[^>]*value=["\']Salveaza["\']', citiri_html, re.I):
+                    status_cont.update(citire_index_permisa=True, zile_pana_citire_index=0,
+                                       data_urmatoare_citire_index=date.today(), perioada_citire="Disponibilă astăzi")
                 contoare_client_citite = _extrage_contoare(citiri_html, id_client)
                 toate_contoarele.extend(contoare_client_citite)
                 _debug_hph(
@@ -967,8 +1036,8 @@ class ClientApiHidroPrahova:
                     contoare=contoare_client_citite[:5],
                     mostra_text=_curata_text(citiri_html)[:300] if not contoare_client_citite else "",
                 )
-            except EroareApiHidroPrahova:
-                _LOGGER.debug("Nu s-au putut citi contoarele Hidro Prahova pentru clientul %s", id_client, exc_info=True)
+            except EroareRaspunsHidroPrahova:
+                _debug_hph("sectiune indisponibila")
 
             sold = rezumat.get("sold_final")
             if sold is None:
@@ -1000,10 +1069,10 @@ class ClientApiHidroPrahova:
                 "numar_plati": sum(1 for item in facturi if item.get("incasat") not in (None, 0)),
                 "numar_contoare": len([c for c in toate_contoarele if c.get("id_cont") == id_client]),
                 "index_contor": None,
-                "citire_index_permisa": status_citire.get("citire_index_permisa"),
-                "zile_pana_citire_index": status_citire.get("zile_pana_citire_index"),
-                "data_urmatoare_citire_index": status_citire.get("data_urmatoare_citire_index"),
-                "perioada_citire": status_citire.get("perioada_citire"),
+                "citire_index_permisa": status_cont.get("citire_index_permisa"),
+                "zile_pana_citire_index": status_cont.get("zile_pana_citire_index"),
+                "data_urmatoare_citire_index": status_cont.get("data_urmatoare_citire_index"),
+                "perioada_citire": status_cont.get("perioada_citire"),
                 "rezumat_financiar": rezumat,
             }
             contoare_client = [c for c in toate_contoarele if c.get("id_cont") == id_client]
@@ -1045,10 +1114,24 @@ class ClientFurnizorHidroPrahova(ClientFurnizor):
     cheie_furnizor = "hidro_prahova"
     nume_prietenos = "Hidro Prahova"
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.api = ClientApiHidroPrahova(self.sesiune, self.utilizator, self.parola)
+        self._lock = asyncio.Lock()
+
+    async def async_inchide(self) -> None:
+        async with self._lock:
+            await self.sesiune.close()
+
+    async def async_transmite_index(self, id_cont: str, index: int) -> None:
+        async with self._lock:
+            await self.api.async_transmite_index(id_cont, index)
+
     async def async_testeaza_conexiunea(self) -> str:
-        api = ClientApiHidroPrahova(self.sesiune, self.utilizator, self.parola)
+        api = self.api
         try:
-            rezultat = await api.async_validate_credentials()
+            async with self._lock:
+                rezultat = await api.async_cu_recuperare(api.async_validate_credentials)
         except EroareAutentificareHidroPrahova as err:
             raise EroareAutentificare(str(err)) from err
         except EroareConectareHidroPrahova as err:
@@ -1062,9 +1145,10 @@ class ClientFurnizorHidroPrahova(ClientFurnizor):
         return self.utilizator.strip().lower()
 
     async def async_obtine_instantaneu(self) -> InstantaneuFurnizor:
-        api = ClientApiHidroPrahova(self.sesiune, self.utilizator, self.parola)
+        api = self.api
         try:
-            date_brute = await api.async_get_all_data()
+            async with self._lock:
+                date_brute = await api.async_cu_recuperare(api.async_get_all_data)
         except EroareAutentificareHidroPrahova as err:
             raise EroareAutentificare(str(err)) from err
         except EroareConectareHidroPrahova as err:

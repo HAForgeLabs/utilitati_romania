@@ -135,6 +135,8 @@ class EonApiClient:
         self._reauth_required: bool = False
         self._last_refresh_status: int | None = None
         self._last_refresh_error: str | None = None
+        self._last_login_error_code: str | None = None
+        self._last_login_http_status: int | None = None
 
     @property
     def has_token(self) -> bool:
@@ -171,6 +173,16 @@ class EonApiClient:
     def reauth_required(self) -> bool:
         """Indica faptul ca sesiunea trebuie refacuta prin flow-ul Home Assistant."""
         return self._reauth_required or self._mfa_blocked
+
+    @property
+    def last_login_error_code(self) -> str | None:
+        """Codul E.ON al ultimei autentificări respinse; nu conține date personale."""
+        return self._last_login_error_code
+
+    @property
+    def last_login_http_status(self) -> int | None:
+        """Statusul HTTP al ultimei cereri de autentificare."""
+        return self._last_login_http_status
 
     @property
     def last_refresh_status(self) -> int | None:
@@ -339,123 +351,82 @@ class EonApiClient:
         )
 
     async def async_login(self) -> bool:
+        """Autentifică o singură dată; nu repetă o parolă respinsă de E.ON."""
         self._mfa_data = None
         self._reauth_required = False
+        self._last_login_error_code = None
+        self._last_login_http_status = None
 
-        login_variants = (
-            {
-                "username": self._username,
-                "password": self._password,
-                "rememberMe": True,
-            },
-            {
-                "username": self._username,
-                "password": self._password,
-                "rememberMe": False,
-            },
-        )
+        payload = {
+            "username": self._username,
+            "password": self._password,
+            "rememberMe": True,
+        }
 
-        last_status: int | None = None
-        last_response_text = ""
+        try:
+            async with self._session.post(
+                URL_LOGIN, json=payload, headers=HEADERS, timeout=self._timeout
+            ) as resp:
+                self._last_login_http_status = resp.status
+                response_text = await resp.text()
+                data: dict[str, object] = {}
+                if response_text:
+                    try:
+                        parsed = json.loads(response_text)
+                        if isinstance(parsed, dict):
+                            data = parsed
+                    except (json.JSONDecodeError, ValueError):
+                        pass
 
-        for index, payload in enumerate(login_variants, start=1):
-            remember_me = bool(payload.get("rememberMe"))
-            _LOGGER.debug(
-                "[LOGIN] Trimitere cerere E.ON: URL=%s, user=%s, rememberMe=%s",
-                URL_LOGIN,
-                self._username,
-                remember_me,
-            )
+                if resp.status == 200:
+                    if not data:
+                        _LOGGER.error("[LOGIN] E.ON a returnat un răspuns de autentificare invalid (HTTP 200).")
+                        self._last_login_error_code = "raspuns_invalid"
+                        self._invalidate_tokens()
+                        return False
+                    self._apply_token_data(data)
+                    _LOGGER.debug("[LOGIN] Autentificare E.ON reușită.")
+                    return True
 
-            try:
-                async with self._session.post(
-                    URL_LOGIN, json=payload, headers=HEADERS, timeout=self._timeout
-                ) as resp:
-                    response_text = await resp.text()
-                    last_status = resp.status
-                    last_response_text = response_text
-                    _LOGGER.debug("[LOGIN] Răspuns E.ON: Status=%s", resp.status)
-                    _log_temporar(
-                        "[EON DIAG] login status=%s body_len=%s rememberMe=%s",
-                        resp.status,
-                        len(response_text or ""),
-                        remember_me,
-                    )
+                if resp.status == 400:
+                    code = str(data.get("code") or "")
+                    self._last_login_error_code = code or "eroare_http_400"
 
-                    data: dict[str, object] = {}
-                    if response_text:
-                        try:
-                            parsed = json.loads(response_text)
-                            if isinstance(parsed, dict):
-                                data = parsed
-                        except (json.JSONDecodeError, ValueError):
-                            data = {}
+                    if code == MFA_REQUIRED_CODE:
+                        second_factor_type = str(data.get("secondFactorType") or "EMAIL").upper()
+                        recipient = str(data.get("secondFactorRecipient") or "").strip()
+                        if second_factor_type == "EMAIL" and not recipient:
+                            recipient = _mask_email(self._username)
+                        self._mfa_data = {
+                            "uuid": data.get("description"),
+                            "type": second_factor_type,
+                            "alternative_type": str(data.get("secondFactorAlternativeType") or "SMS").upper(),
+                            "recipient": recipient,
+                            "validity": data.get("secondFactorValidity", 60),
+                        }
+                        _LOGGER.debug("[LOGIN] E.ON solicită verificarea 2FA (%s).", second_factor_type)
+                        return False
 
-                    if resp.status == 200:
-                        if not data:
-                            _LOGGER.error("[LOGIN] Răspuns 200 fără JSON valid: %s", response_text[:1000])
-                            self._invalidate_tokens()
-                            return False
-                        self._apply_token_data(data)
-                        _LOGGER.debug("[LOGIN] Token E.ON obținut cu succes (expires_in=%s).", self._expires_in)
-                        return True
+                    if code == "6101":
+                        _LOGGER.warning("[LOGIN] E.ON a respins datele de autentificare (6101). Fără reîncercare automată.")
+                    elif code == "6068":
+                        _LOGGER.warning("[LOGIN] E.ON a indicat atingerea limitei de încercări (6068). Fără reîncercare automată.")
+                    else:
+                        _LOGGER.warning("[LOGIN] E.ON a respins autentificarea: HTTP 400, cod=%s.", code or "necunoscut")
+                else:
+                    self._last_login_error_code = f"http_{resp.status}"
+                    _LOGGER.warning("[LOGIN] Autentificarea E.ON a eșuat cu HTTP %s.", resp.status)
 
-                    if resp.status == 400:
-                        code = str(data.get("code") or "")
-                        description = str(data.get("description") or "")
-
-                        if code == MFA_REQUIRED_CODE:
-                            second_factor_type = str(data.get("secondFactorType") or "EMAIL").upper()
-                            recipient = str(data.get("secondFactorRecipient") or "").strip()
-                            if second_factor_type == "EMAIL" and not recipient:
-                                recipient = _mask_email(self._username)
-                            self._mfa_data = {
-                                "uuid": data.get("description"),
-                                "type": second_factor_type,
-                                "alternative_type": str(data.get("secondFactorAlternativeType") or "SMS").upper(),
-                                "recipient": recipient,
-                                "validity": data.get("secondFactorValidity", 60),
-                            }
-                            _LOGGER.debug(
-                                "[LOGIN] MFA necesar. Tip=%s, Destinatar=%s, Valabilitate=%ss.",
-                                self._mfa_data["type"],
-                                self._mfa_data["recipient"],
-                                self._mfa_data["validity"],
-                            )
-                            return False
-
-                        if code == "6101" and index < len(login_variants):
-                            _LOGGER.debug(
-                                "[LOGIN] E.ON a respins varianta rememberMe=%s cu 6101 (%s). Se încearcă varianta alternativă.",
-                                remember_me,
-                                description or "Bad credentials",
-                            )
-                            continue
-
-                        _LOGGER.debug("[LOGIN DEBUG] 400 RAW: %s", response_text[:1000])
-
-                    _LOGGER.error(
-                        "[LOGIN] Eroare autentificare. Cod HTTP=%s, Răspuns=%s",
-                        resp.status,
-                        response_text[:1000],
-                    )
-                    self._invalidate_tokens()
-                    return False
-
-            except asyncio.TimeoutError:
-                _LOGGER.error("[LOGIN] Depășire de timp.")
-                self._invalidate_tokens()
-                return False
-            except Exception:
-                _LOGGER.exception("[LOGIN] Eroare neașteptată la autentificare.")
                 self._invalidate_tokens()
                 return False
 
-        _LOGGER.error(
-            "[LOGIN] Eroare autentificare după variantele disponibile. Cod HTTP=%s, Răspuns=%s",
-            last_status,
-            last_response_text[:1000],
-        )
+        except asyncio.TimeoutError:
+            self._last_login_error_code = "timeout"
+            _LOGGER.warning("[LOGIN] Autentificarea E.ON a depășit timpul alocat.")
+        except Exception:
+            self._last_login_error_code = "eroare_client"
+            _LOGGER.exception("[LOGIN] Eroare neașteptată la autentificarea E.ON.")
+
         self._invalidate_tokens()
         return False
 

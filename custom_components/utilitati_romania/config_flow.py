@@ -39,6 +39,11 @@ from .const import (
     CONF_DIGI_SELECTED_ACCOUNT_LABEL,
     CONF_FURNIZOR,
     DATE_VERIFICARE_LICENTA,
+    LICENTA_STATUS_ACTIVATION_LIMIT,
+    LICENTA_STATUS_EXPIRATA,
+    LICENTA_STATUS_INVALIDA,
+    LICENTA_STATUS_PRODUS_INVALID,
+    LICENTA_STATUS_REVOCATA,
     FURNIZOR_ADMIN_GLOBAL,
     CONF_INTERVAL_ACTUALIZARE,
     CONF_RETELE_INTERVAL_DATE_INSTANTANEE,
@@ -189,7 +194,8 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
 
         if user_input is not None:
             self._furnizor = str(user_input[CONF_FURNIZOR])
-            self._cheie_licenta = str(user_input.get(CONF_CHEIE_LICENTA, cheie_globala or "TRIAL")).strip() or "TRIAL"
+            cheie_introdusa = str(user_input.get(CONF_CHEIE_LICENTA, "")).strip()
+            self._cheie_licenta = cheie_introdusa or cheie_globala or "TRIAL"
             if self._furnizor == "aparegio":
                 return self.async_abort(reason="aparegio_login_indisponibil")
             return await self.async_step_credentiale_furnizor()
@@ -199,18 +205,43 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                 SelectSelectorConfig(options=FURNIZOR_OPTIONS, mode=SelectSelectorMode.DROPDOWN)
             ),
         }
-        if not cheie_globala:
-            schema_items[vol.Required(CONF_CHEIE_LICENTA, default="TRIAL")] = TextSelector(
-                TextSelectorConfig(type=TextSelectorType.TEXT)
-            )
+        date_verificare = licenta_globala.get(DATE_VERIFICARE_LICENTA)
+        status_licenta = (
+            str(date_verificare.get("status", "")).strip().lower()
+            if isinstance(date_verificare, dict)
+            else ""
+        )
+        necesita_camp_licenta = (
+            not cheie_globala
+            or cheie_globala.upper() == "TRIAL"
+            or status_licenta in {
+                LICENTA_STATUS_EXPIRATA,
+                LICENTA_STATUS_INVALIDA,
+                LICENTA_STATUS_REVOCATA,
+                LICENTA_STATUS_PRODUS_INVALID,
+                LICENTA_STATUS_ACTIVATION_LIMIT,
+            }
+        )
+        if necesita_camp_licenta:
+            if not cheie_globala or cheie_globala.upper() == "TRIAL":
+                schema_items[vol.Required(CONF_CHEIE_LICENTA, default="TRIAL")] = TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT)
+                )
+            else:
+                schema_items[vol.Optional(CONF_CHEIE_LICENTA)] = TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT)
+                )
 
         schema = vol.Schema(schema_items)
         return self.async_show_form(step_id="user", data_schema=schema, errors=erori)
 
     async def async_step_credentiale_furnizor(
-        self, user_input: dict[str, Any] | None = None
+        self,
+        user_input: dict[str, Any] | None = None,
+        *,
+        erori_externe: dict[str, str] | None = None,
     ) -> ConfigFlowResult:
-        erori: dict[str, str] = {}
+        erori: dict[str, str] = dict(erori_externe or {})
 
         if not self._furnizor:
             return await self.async_step_user()
@@ -647,19 +678,19 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
             hierarchy_raw = await self._api_myelectrica.async_get_hierarchy() if ok else None
         except EroareConectare:
             erori["base"] = "nu_se_poate_conecta"
-            return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
         except Exception:
             _LOGGER.exception("Eroare neașteptată în fluxul myElectrica")
             erori["base"] = "necunoscuta"
-            return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
     
         details = hierarchy_raw.get("details") if isinstance(hierarchy_raw, dict) else None
         if not ok:
             erori["base"] = "autentificare_esuata"
-            return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
         if not isinstance(details, list) or not details:
             erori["base"] = "fara_contracte"
-            return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
     
         options: list[dict[str, str]] = []
         for client in details:
@@ -733,6 +764,16 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
             errors=erori,
         )
 
+    @staticmethod
+    def _eroare_autentificare_eon(client: EonApiClient | None) -> str:
+        """Traduce numai codul de eroare E.ON în mesajul potrivit formularului."""
+        code = client.last_login_error_code if client is not None else None
+        if code == "6068":
+            return "eon_limita_incercari"
+        if code == "6101":
+            return "eon_date_respinse"
+        return "autentificare_esuata"
+
     async def _proceseaza_flux_eon(
         self,
         user_input: dict[str, Any],
@@ -755,8 +796,7 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
         except Exception:
             _LOGGER.exception("Eroare neașteptată în autentificarea E.ON")
             erori["base"] = "necunoscuta"
-            return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
-
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
 
         if ok:
             token_data = self._api_eon.export_token_data()
@@ -782,8 +822,8 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
         if self._api_eon and self._api_eon.mfa_required:
             return await self.async_step_eon_cod_email()
 
-        erori["base"] = "autentificare_esuata"
-        return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
+        erori["base"] = self._eroare_autentificare_eon(self._api_eon)
+        return await self.async_step_credentiale_furnizor(erori_externe=erori)
 
     def _schema_cod_2fa_eon(self) -> vol.Schema:
         """Returnează schema simplă pentru codul 2FA E.ON.
@@ -881,11 +921,11 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
             )
         except DigiAuthError:
             erori["base"] = "autentificare_esuata"
-            return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
         except Exception:
             _LOGGER.exception("Eroare neașteptată la autentificarea Digi")
             erori["base"] = "necunoscuta"
-            return self.async_show_form(step_id="credentiale_furnizor", errors=erori)
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
 
         return await self._proceseaza_rezultat_autentificare_digi(final_url, html)
 
@@ -901,9 +941,8 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
             try:
                 self._digi_two_factor = await self._api_digi.get_2fa_context(html)
             except DigiTwoFactorRequired:
-                return self.async_show_form(
-                    step_id="credentiale_furnizor",
-                    errors={"base": "digi_2fa_indisponibil"},
+                return await self.async_step_credentiale_furnizor(
+                    erori_externe={"base": "digi_2fa_indisponibil"}
                 )
             return await self.async_step_digi_metoda_2fa()
 
@@ -936,9 +975,8 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
 
         available = list(self._digi_two_factor.methods.keys())
         if not available:
-            return self.async_show_form(
-                step_id="credentiale_furnizor",
-                errors={"base": "digi_2fa_indisponibil"},
+            return await self.async_step_credentiale_furnizor(
+                erori_externe={"base": "digi_2fa_indisponibil"}
             )
 
         default_method = "sms" if "sms" in available else available[0]
@@ -1232,7 +1270,7 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                     )
                 if self._api_eon and self._api_eon.mfa_required:
                     return await self.async_step_eon_cod_email_reauth()
-                erori["base"] = "autentificare_esuata"
+                erori["base"] = self._eroare_autentificare_eon(self._api_eon)
 
             elif self._furnizor == "digi":
                 self._api_digi = DigiApiClient(async_get_clientsession(self.hass))

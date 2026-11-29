@@ -74,7 +74,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.3b9"
+_FRONTEND_VERSION = "1.19.3b14"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
@@ -970,13 +970,16 @@ def _async_ensure_services(hass: HomeAssistant) -> None:
         id_contract = str(call.data.get("id_contract") or "").strip()
         raw_value = call.data.get("value")
 
-        if provider not in {"apa_canal", "engie"}:
-            raise ValueError("Serviciul de transmitere directă acceptă momentan doar furnizorii Apă Canal Sibiu și ENGIE.")
+        if provider not in {"apa_canal", "engie", "hidro_prahova"}:
+            raise ValueError("Serviciul de transmitere directă acceptă momentan doar furnizorii Apă Canal Sibiu, ENGIE și Hidro Prahova.")
 
         try:
             index_value = int(float(str(raw_value).replace(",", ".")))
-        except (TypeError, ValueError) as err:
+        except (TypeError, ValueError, OverflowError) as err:
             raise ValueError("Valoarea indexului introdus nu este validă.") from err
+
+        if provider == "hidro_prahova" and (float(str(raw_value).replace(",", ".")) != index_value or index_value > 99999999):
+            raise ValueError("Introduceți un index întreg valid.")
 
         if index_value < 0:
             raise ValueError("Valoarea indexului introdus nu poate fi negativă.")
@@ -994,7 +997,7 @@ def _async_ensure_services(hass: HomeAssistant) -> None:
             break
 
         if coordonator is None or getattr(coordonator, "data", None) is None:
-            nume_furnizor = "ENGIE" if provider == "engie" else "Apă Canal Sibiu"
+            nume_furnizor = {"engie": "ENGIE", "apa_canal": "Apă Canal Sibiu", "hidro_prahova": "Hidro Prahova"}[provider]
             raise ValueError(f"Nu am găsit intrarea {nume_furnizor} pentru transmiterea indexului.")
 
         cont_selectat = None
@@ -1009,8 +1012,31 @@ def _async_ensure_services(hass: HomeAssistant) -> None:
                 break
 
         if cont_selectat is None:
-            nume_furnizor = "ENGIE" if provider == "engie" else "Apă Canal Sibiu"
+            nume_furnizor = {"engie": "ENGIE", "apa_canal": "Apă Canal Sibiu", "hidro_prahova": "Hidro Prahova"}[provider]
             raise ValueError(f"Nu am găsit contractul {nume_furnizor} pentru transmiterea indexului.")
+
+        if provider == "hidro_prahova":
+            from .button import _citire_permisa_curenta
+            from .furnizori.hidro_prahova import EroareApiHidroPrahova, _debug_hph
+
+            cont_id = str(cont_selectat.id_cont)
+            if not _citire_permisa_curenta(coordonator, cont_id):
+                raise ValueError("Perioada de transmitere Hidro Prahova nu este activă.")
+            _debug_hph("index dashboard start")
+            try:
+                await coordonator.client.async_transmite_index(cont_id, index_value)
+            except EroareApiHidroPrahova as err:
+                _debug_hph("index dashboard eroare", eroare=type(err).__name__)
+                raise ValueError(str(err)) from err
+            _debug_hph("index dashboard confirmat")
+            persistent_notification.async_create(
+                hass,
+                f"Indexul **{index_value}** a fost confirmat de portal.",
+                title="Utilități România – Hidro Prahova",
+                notification_id=f"utilitati_romania_hidro_prahova_trimite_index_{cont_id}",
+            )
+            await coordonator.async_request_refresh()
+            return
 
         if provider == "engie":
             raw = getattr(cont_selectat, "date_brute", None) or {}

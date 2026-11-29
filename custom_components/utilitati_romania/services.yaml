@@ -19,7 +19,7 @@ submit_reading:
   fields:
     provider:
       name: Furnizor
-      description: Cheia internă a furnizorului. Sunt acceptați apa_canal și engie.
+      description: Cheia internă a furnizorului. Sunt acceptați apa_canal, engie și hidro_prahova.
       required: true
       example: engie
     entry_id:

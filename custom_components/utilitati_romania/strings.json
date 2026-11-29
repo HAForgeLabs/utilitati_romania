@@ -173,7 +173,9 @@
       "yellowgrid_raspuns_invalid": "Răspunsul API YellowGrid este invalid. Vezi diagnosticul din /config.",
       "yellowgrid_config_indisponibila": "Configurarea automată YellowGrid nu este disponibilă. Verifică diagnosticul local pentru codul HTTP.",
       "yellowgrid_conexiune_esuata": "YellowGrid nu a putut fi contactat. Etapa și codul HTTP sunt în diagnosticul din /config.",
-      "yellowgrid_eroare_neasteptata": "Eroare neașteptată YellowGrid. Vezi jurnalul de diagnostic din /config."
+      "yellowgrid_eroare_neasteptata": "Eroare neașteptată YellowGrid. Vezi jurnalul de diagnostic din /config.",
+      "eon_date_respinse": "E.ON a respins datele de autentificare (6101). Verifică utilizatorul și parola, fără încercări repetate.",
+      "eon_limita_incercari": "E.ON a blocat temporar autentificarea după prea multe încercări (6068). Așteaptă deblocarea contului înainte de a reîncerca."
     },
     "abort": {
       "already_configured": "Acest cont este deja configurat.",
