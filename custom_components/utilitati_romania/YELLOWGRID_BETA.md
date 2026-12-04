@@ -1,4 +1,4 @@
-# YellowGrid – integrare comunitară, versiunea 1.19.3b9 (beta publică)
+# YellowGrid – integrare comunitară, versiunea 1.19.3b17 (beta publică)
 
 ## Configurare
 
@@ -56,3 +56,41 @@ Rămân necesare verificări cu instalații multiple, reautentificare după peri
 Integrare comunitară neoficială. Aceasta nu este o integrare oferită sau
 garantată de YellowGrid. Efectele unei eventuale modificări a API-ului nu
 pot fi excluse.
+
+## Tarife dinamice (b15, experimental)
+
+Tarifele sunt citite prin metoda existentă `get_earnings` din API-ul aplicației,
+într-un coordinator separat, la fiecare 30 minute. Prețurile curente sunt
+selectate local la fiecare sfert de oră. Nu se trimit comenzi echipamentelor.
+Un răspuns de tarife greșit nu întrerupe actualizarea telemetriei.
+
+Senzorii `price_import_current`, `price_export_current`, `price_pzu_import_current`,
+`price_pzu_export_current`, `price_import_min_today` și `price_export_max_today`
+au unitatea RON/kWh. Senzorii `prices_today` și `prices_tomorrow` au starea
+numărul de intervale disponibile, iar atributul `intervale` conține lista cu
+`interval`, `start`, `end`, `import_price`, `export_price`, `pzu_import_price`
+și `pzu_export_price`. Orele includ offsetul UTC; la schimbarea orei lista poate
+conține 92 sau 100 de intervale. Senzorul binar `prices_tomorrow_available`
+este activ numai pentru un plan complet și publicat.
+
+În lipsa tarifelor confirmate senzorii rămân necunoscuți/indisponibili; nu se
+reutilizează tarife pentru altă zi. Verificarea pentru mâine reproduce regula
+portalului privind valorile zero care semnalează prețuri nepublicate. Nu folosiți
+valori necunoscute sau indisponibile în automatizări de control al energiei.
+
+Răspunsurile din HAR-ul portalului web au confirmat structura tarifelor și
+corespondența cu intervalele de 15 minute. Compatibilitatea endpointului mobil
+și disponibilitatea planului pentru mâine necesită încă testare live.
+
+Loguri: `custom_components.utilitati_romania.furnizori.yellowgrid: debug`,
+cu prefixul `[YELLOWGRID DIAG PRETURI]`.
+
+## Îmbunătățiri tarife (b16)
+
+Extremele import/export pentru astăzi și mâine au atributele `start`, `end`
+și `interval` (prima apariție în caz de egalitate). `prices_last_update`
+reprezintă ultima preluare reușită a tarifelor pentru ziua curentă;
+`prices_fresh` indică un plan publicat cu vârsta de cel mult 60 minute.
+Pragul de prospețime este verificat la actualizarea coordinatorului și la
+sfert de oră. Graficul dashboardului permite selectarea zilei; tabelul
+păstrează offsetul doar pentru intervalele ambigue la schimbarea orei.

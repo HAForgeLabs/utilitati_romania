@@ -9,9 +9,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 import re
 
-from .const import DOMENIU
+from .const import DOMENIU, FURNIZOR_YELLOWGRID
 from .coordonator import CoordonatorUtilitatiRomania
 from .entitate import EntitateUtilitatiRomania
+from .yellowgrid_coordonator_preturi import EntitatePreturiYellowGrid
+from .furnizori.yellowgrid_preturi import varsta_plan
 from .retele_electrice_device import info_device_retele_electrice
 from .naming import build_provider_slug
 
@@ -23,6 +25,25 @@ async def async_setup_entry(
 ) -> None:
     coordonator: CoordonatorUtilitatiRomania = hass.data[DOMENIU][entry.entry_id]
     entitati: list[BinarySensorEntity] = []
+
+    if coordonator.cheie_furnizor == FURNIZOR_YELLOWGRID:
+        cunoscute: set[str] = set()
+
+        def _descopera_tarife() -> None:
+            if coordonator.data is None or coordonator.coordonator_preturi is None:
+                return
+            noi = []
+            for cont in coordonator.data.conturi:
+                if cont.id_cont not in cunoscute:
+                    cunoscute.add(cont.id_cont)
+                    noi.extend([PreturiMaineYellowGrid(coordonator.coordonator_preturi, cont),
+                                PreturiActualeYellowGrid(coordonator.coordonator_preturi, cont)])
+            if noi:
+                async_add_entities(noi)
+
+        _descopera_tarife()
+        entry.async_on_unload(coordonator.async_add_listener(_descopera_tarife))
+        return
 
     if coordonator.data and coordonator.data.furnizor == "digi":
         entitati.append(DigiNecesitaReautentificareBinarySensor(coordonator))
@@ -179,3 +200,43 @@ class ApaNovaContorInteligentBinarySensor(_ApaNovaBinarySensorBase):
 
     def __init__(self, coordonator: CoordonatorUtilitatiRomania, cont) -> None:
         super().__init__(coordonator, cont, "contor_inteligent")
+
+
+class PreturiMaineYellowGrid(EntitatePreturiYellowGrid, BinarySensorEntity):
+    _attr_name = "Prețuri mâine disponibile"
+    _attr_icon = "mdi:calendar-check"
+
+    def __init__(self, coordonator, cont) -> None:
+        super().__init__(coordonator, cont, "prices_tomorrow_available")
+
+    @property
+    def is_on(self) -> bool | None:
+        plan = self._plan(1)
+        if not plan or plan.get("stare") in {"eroare", "incomplete"}:
+            return None
+        return plan.get("stare") == "publicate"
+
+    @property
+    def extra_state_attributes(self):
+        plan = self._plan(1) or {}
+        return {k: plan[k] for k in ("data", "stare", "actualizat_la", "intervale_asteptate") if k in plan}
+
+
+class PreturiActualeYellowGrid(EntitatePreturiYellowGrid, BinarySensorEntity):
+    _attr_name = "Tarife astăzi actuale"
+    _attr_icon = "mdi:clock-check-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordonator, cont) -> None:
+        super().__init__(coordonator, cont, "prices_fresh")
+
+    @property
+    def is_on(self) -> bool:
+        varsta = varsta_plan(self._plan())
+        return varsta is not None and varsta <= 3600
+
+    @property
+    def extra_state_attributes(self):
+        plan = self._plan() or {}
+        return {"data": plan.get("data"), "actualizat_la": plan.get("actualizat_la"),
+                "prag_prospetime_minute": 60}

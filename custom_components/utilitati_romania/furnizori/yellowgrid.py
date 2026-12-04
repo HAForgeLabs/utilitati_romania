@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 from typing import Any
 
@@ -15,6 +16,8 @@ from .yellowgrid_api import (
     SesiuneYellowGrid, interval_zi_romania, normalizare_fluxuri,
     normalizare_telemetrie, numar_api,
 )
+
+from .yellowgrid_preturi import normalizare_tarife, parametri_zi, zi_locala
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +48,26 @@ class ClientFurnizorYellowGrid(ClientFurnizor):
             raise EroareAutentificare("YellowGrid: identificator cont indisponibil")
         return customer
 
+    async def async_obtine_preturi(self, identificatori: list[str]) -> dict[str, Any]:
+        """Date separate de telemetrie; nu depind de starea online a invertorului."""
+        azi = zi_locala()
+        rezultat: dict[str, Any] = {}
+        for identificator in dict.fromkeys(identificatori):
+            zile = rezultat.setdefault(identificator, {})
+            for decalaj in (0, 1):
+                zi = azi + timedelta(days=decalaj)
+                start, end = parametri_zi(zi)
+                try:
+                    payload = await self._api.get_earnings(identificator, start, end)
+                    plan = normalizare_tarife(payload, zi, identificator, zi_viitoare=bool(decalaj))
+                except (EroareAutentificare, EroareConectare, EroareParsare) as err:
+                    plan = {"data": zi.isoformat(), "stare": "eroare", "intervale": []}
+                    _LOGGER.debug("[YELLOWGRID DIAG PRETURI] zi=%s eroare=%s (%s)", zi, type(err).__name__, err)
+                zile[zi.isoformat()] = plan
+                _LOGGER.debug("[YELLOWGRID DIAG PRETURI] zi=%s stare=%s intervale=%s asteptate=%s",
+                              zi, plan["stare"], len(plan["intervale"]), plan.get("intervale_asteptate"))
+        return rezultat
+
     async def async_obtine_instantaneu(self) -> InstantaneuFurnizor:
         instalatii = await self._api.get_plants()
         if not instalatii:
@@ -68,8 +91,6 @@ class ClientFurnizorYellowGrid(ClientFurnizor):
                 reusite += 1
             except (EroareConectare, EroareParsare) as err:
                 _LOGGER.debug("YellowGrid: fluxuri temporar indisponibile: %s", type(err).__name__)
-            # API-ul de castiguri este disponibil, insa interpretarea financiara
-            # din aplicatie nu a fost confirmata; nu publicam senzori monetari estimati.
             conturi.append(ContUtilitate(
                 id_cont=device_id,
                 nume=nume,

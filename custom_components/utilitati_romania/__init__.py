@@ -74,7 +74,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.3b14"
+_FRONTEND_VERSION = "1.19.3b17"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
@@ -1524,6 +1524,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMENIU][entry.entry_id] = coordonator
     etapa = time.monotonic()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORME)
+    if furnizor == FURNIZOR_YELLOWGRID:
+        coordonator.porneste_preturi_yellowgrid()
     _log_temporar("[UR STARTUP DIAG] platforme entry=%s durata=%.3fs", entry.entry_id, time.monotonic() - etapa)
 
     # Entitățile pentru „Grupare facturi” aparțin intrării globale de administrare.

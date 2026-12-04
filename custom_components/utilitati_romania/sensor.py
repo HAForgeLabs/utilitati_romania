@@ -19,6 +19,8 @@ from homeassistant.const import UnitOfVolume
 
 from .coordonator import CoordonatorUtilitatiRomania
 from .entitate import EntitateUtilitatiRomania
+from .yellowgrid_coordonator_preturi import EntitatePreturiYellowGrid, info_device_yellowgrid
+from .furnizori.yellowgrid_preturi import extrema_tarif
 from .const import DOMENIU, CONF_FURNIZOR, FURNIZOR_ADMIN_GLOBAL, SIGNAL_LICENTA_ACTUALIZATA, FURNIZOR_YELLOWGRID
 from .modele import FacturaUtilitate, InstantaneuFurnizor
 from .hidro_device import alias_loc_consum, info_device_hidro, slug_loc_consum
@@ -2114,6 +2116,11 @@ async def async_setup_entry(
                     SenzorInstalatieYellowGrid(coordonator, cont, descriere)
                     for descriere in SENZORI_YELLOWGRID_INSTALATIE
                 )
+                if coordonator.coordonator_preturi is not None:
+                    senzori_noi.extend(
+                        SenzorPretYellowGrid(coordonator.coordonator_preturi, cont, descriere)
+                        for descriere in SENZORI_YELLOWGRID_PRETURI
+                    )
             if senzori_noi:
                 async_add_entities(senzori_noi)
 
@@ -4495,12 +4502,7 @@ class SenzorInstalatieYellowGrid(EntitateUtilitatiRomania, SensorEntity):
         )
         slug = build_provider_slug("yellowgrid", cont.nume, self._id_instalatie)
         self._attr_suggested_object_id = f"{slug}_{descriere.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMENIU, f"{coordonator.intrare.entry_id}_yellowgrid_{self._id_instalatie}")},
-            name=f"YellowGrid - {cont.nume}",
-            manufacturer="YellowGrid",
-            model="Instalație fotovoltaică",
-        )
+        self._attr_device_info = info_device_yellowgrid(coordonator.intrare.entry_id, cont)
 
     @property
     def native_value(self):
@@ -4564,3 +4566,89 @@ class SenzorPortofelYellowGrid(EntitateUtilitatiRomania, SensorEntity):
             return None
         valori = instantaneu.extra.get("yellowgrid_wallet") or {}
         return valori.get(self.entity_description.key)
+
+
+SENZORI_YELLOWGRID_PRETURI: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(key="price_import_current", name="Preț import curent", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_export_current", name="Preț export curent", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_pzu_import_current", name="Preț PZU import curent", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_pzu_export_current", name="Preț PZU export curent", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_import_min_today", name="Preț minim import astăzi", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_export_max_today", name="Preț maxim export astăzi", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_import_max_today", name="Preț maxim import astăzi", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_export_min_today", name="Preț minim export astăzi", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_import_min_tomorrow", name="Preț minim import mâine", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_import_max_tomorrow", name="Preț maxim import mâine", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_export_min_tomorrow", name="Preț minim export mâine", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="price_export_max_tomorrow", name="Preț maxim export mâine", native_unit_of_measurement="RON/kWh"),
+    SensorEntityDescription(key="prices_last_update", name="Ultima actualizare tarife", device_class=SensorDeviceClass.TIMESTAMP, entity_category=EntityCategory.DIAGNOSTIC),
+    SensorEntityDescription(key="prices_today", name="Prețuri astăzi", native_unit_of_measurement="intervale"),
+    SensorEntityDescription(key="prices_tomorrow", name="Prețuri mâine", native_unit_of_measurement="intervale"),
+)
+
+
+class SenzorPretYellowGrid(EntitatePreturiYellowGrid, SensorEntity):
+    _attr_icon = "mdi:cash-clock"
+    _unrecorded_attributes = frozenset({"intervale"})
+    entity_description: SensorEntityDescription
+
+    _CAMPURI_CURENTE = {
+        "price_import_current": "import_price", "price_export_current": "export_price",
+        "price_pzu_import_current": "pzu_import_price", "price_pzu_export_current": "pzu_export_price",
+    }
+
+    def _extrema(self, plan):
+        cheie = self.entity_description.key
+        match = re.fullmatch(r"price_(import|export)_(min|max)_(today|tomorrow)", cheie)
+        if not match:
+            return None, None
+        camp = f"{match.group(1)}_price"
+        return extrema_tarif(plan, camp, match.group(2) == "max"), camp
+
+    def __init__(self, coordonator, cont, descriere: SensorEntityDescription) -> None:
+        super().__init__(coordonator, cont, descriere.key)
+        self.entity_description = descriere
+
+    @property
+    def native_value(self):
+        cheie = self.entity_description.key
+        if cheie in self._CAMPURI_CURENTE:
+            tarif = self._tarif_curent()
+            return tarif.get(self._CAMPURI_CURENTE[cheie]) if tarif else None
+        plan = self._plan(1 if cheie.endswith("_tomorrow") else 0)
+        if cheie == "prices_last_update":
+            if not plan or plan.get("stare") != "publicate" or not plan.get("actualizat_la"):
+                return None
+            try:
+                return datetime.fromisoformat(plan["actualizat_la"])
+            except (ValueError, TypeError):
+                return None
+        if not plan or plan.get("stare") != "publicate":
+            return None
+        intervale = plan.get("intervale") or []
+        if not intervale:
+            return None
+        extrema, camp = self._extrema(plan)
+        if camp:
+            return extrema[camp] if extrema else None
+        return len(intervale)
+
+    @property
+    def extra_state_attributes(self):
+        cheie = self.entity_description.key
+        plan = self._plan(1 if cheie.endswith("_tomorrow") else 0)
+        if not plan:
+            return {}
+        atribute = {k: plan[k] for k in ("data", "stare", "actualizat_la", "intervale_asteptate") if k in plan}
+        if cheie in ("prices_today", "prices_tomorrow"):
+            atribute["intervale"] = plan.get("intervale") or []
+            atribute["unitate_pret"] = "RON/kWh"
+        elif cheie in self._CAMPURI_CURENTE:
+            tarif = self._tarif_curent()
+            if tarif:
+                atribute.update({"interval": tarif["interval"], "start": tarif["start"], "end": tarif["end"]})
+        else:
+            extrema, _ = self._extrema(plan)
+            if extrema:
+                atribute.update({"interval": extrema["interval"], "start": extrema["start"], "end": extrema["end"]})
+        return atribute

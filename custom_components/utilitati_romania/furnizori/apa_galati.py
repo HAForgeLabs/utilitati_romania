@@ -753,17 +753,12 @@ class ClientFurnizorApaGalati(ClientFurnizor):
                         "consumuri": len(consumuri),
                         "conturi_preview": [
                             {
-                                "id_cont": getattr(cont, "id_cont", None),
-                                "nume": getattr(cont, "nume", None),
-                                "adresa": getattr(cont, "adresa", None),
-                                "id_contract": getattr(cont, "id_contract", None),
+                                "tip_serviciu": getattr(cont, "tip_serviciu", None),
                             }
                             for cont in conturi[:5]
                         ],
                         "facturi_preview": [
                             {
-                                "id_factura": getattr(factura, "id_factura", None),
-                                "id_cont": getattr(factura, "id_cont", None),
                                 "valoare": getattr(factura, "valoare", None),
                                 "emitere": getattr(factura, "data_emitere", None),
                                 "scadenta": getattr(factura, "data_scadenta", None),
@@ -834,11 +829,12 @@ class ClientFurnizorApaGalati(ClientFurnizor):
         plati = [p for p in (date_brute.get("plati") or []) if isinstance(p, dict)]
         facturi: list[FacturaUtilitate] = []
         vazute: set[str] = set()
+        elemente: list[tuple[dict[str, Any], str, str | None]] = []
         for item in date_brute.get("facturi", []) or []:
             nr_doc = str(item.get("nr_doc_raw") or item.get("nr_doc") or "").strip()
             serie = str(item.get("serie_doc") or "").strip()
             id_factura = _curata_text(f"{serie} {nr_doc}".strip()) or nr_doc
-            if not id_factura:
+            if not nr_doc or not id_factura:
                 continue
             cheie = _slug_simplu(id_factura)
             if cheie in vazute:
@@ -847,21 +843,30 @@ class ClientFurnizorApaGalati(ClientFurnizor):
             id_cont = self._gaseste_id_cont(item, conturi)
             if not id_cont and cont_default and len(conturi) == 1:
                 id_cont = cont_default.id_cont
-            valoare = _numar(item.get("total_factura") or item.get("total_de_plata"))
-            rest = _numar(item.get("suma_sold"))
-            total_de_plata = _numar(item.get("total_de_plata"))
-            stare = _stare_factura(item, rest, plati)
+            elemente.append((item, id_factura, id_cont))
+
+        # O plată fără referință explicită se asociază doar când lipsește
+        # coloana de stare și corespondența este unică la nivelul contului.
+        potriviri = _asociaza_plati_neambigue(elemente, plati) if len(conturi) == 1 else {}
+        for index, (item, id_factura, id_cont) in enumerate(elemente):
+            valoare = _numar(item.get("total_factura"))
+            if valoare is None:
+                valoare = _numar(item.get("total_de_plata"))
+            sold_anterior = _numar(item.get("suma_sold"))
+            rest = _suma_facturii_de_achitat(item)
+            plata_potrivita = potriviri.get(index)
+            stare = _stare_factura(item, rest, [plata_potrivita] if plata_potrivita else [])
             raw = dict(item)
-            raw["sold_portal"] = rest
-            plata_potrivita = _plata_potrivita_factura(item, plati) if plati else None
-            if stare == "platita":
-                raw["rest_plata"] = 0.0
-            elif rest is not None:
-                raw["rest_plata"] = max(0.0, rest)
-            elif total_de_plata is not None and total_de_plata > 0:
-                raw["rest_plata"] = total_de_plata
-            else:
-                raw["rest_plata"] = valoare or 0.0
+            raw["sold_portal"] = sold_anterior
+            raw["de_achitat_factura"] = rest
+            raw["rest_plata"] = 0.0 if stare == "platita" else rest
+            _debug_date(
+                "factura_status", pozitie=index + 1,
+                status_portal=item.get("platita_portal"),
+                coloana_plata=bool(item.get("camp_plata_prezent")),
+                potrivire_plata=bool(plata_potrivita), stare=stare,
+                total=valoare, sold_anterior=sold_anterior, rest_plata=raw["rest_plata"],
+            )
             raw["numar_factura"] = id_factura
             raw["plata_potrivita"] = bool(plata_potrivita)
             if plata_potrivita:
@@ -934,9 +939,10 @@ class ClientFurnizorApaGalati(ClientFurnizor):
             neachitate = [
                 f for f in facturi_cont
                 if f.stare in {"neplatita", "scadenta"}
-                and float(f.date_brute.get("rest_plata") or 0.0) > 0.005
+                and (f.date_brute.get("rest_plata") is None or f.date_brute["rest_plata"] > 0.005)
             ]
-            sold = round(sum(float(f.date_brute.get("rest_plata") or 0.0) for f in neachitate), 2)
+            sold = (None if any(f.date_brute.get("rest_plata") is None for f in neachitate)
+                    else round(sum(f.date_brute["rest_plata"] for f in neachitate), 2))
             ultima_factura = facturi_cont[0] if facturi_cont else None
             ultima_plata = _ultima_dupa_data(plati_cont, "data")
             ultima_citire = _ultima_dupa_data(citiri_cont, "data_index_nou")
@@ -1177,129 +1183,73 @@ def _extrage_consumuri(html_text: str) -> list[dict[str, Any]]:
 
 
 def _extrage_facturi(html_text: str) -> list[dict[str, Any]]:
-    """Extrage facturile din grila Scriptcase.
-
-    Pentru Apa Canal Galati statusul real este in coloana suma_platita,
-    afisata ca bifa in HTML. Pastram si HTML-ul brut al celulei pentru ca
-    textul vizibil poate fi pierdut in unele variante de raspuns Scriptcase.
-    """
-    randuri_html = re.findall(
-        r'<tr\b[^>]*id=["\']SC_ancor\d+["\'][^>]*>(.*?)</tr>',
-        html_text or "",
+    """Gruparea pe index Scriptcase include si randurile fara ancora TR."""
+    campuri: dict[int, dict[str, str]] = {}
+    pattern = re.compile(
+        r'<span[^>]+id=["\']id_sc_field_(Hidden_)?([a-zA-Z0-9_]+)_(\d+)["\'][^>]*>(.*?)</span>',
         re.I | re.S,
     )
+    for ascuns, nume, index, continut in pattern.findall(html_text or ""):
+        cheie = ("hidden_" if ascuns else "") + nume.lower()
+        campuri.setdefault(int(index), {})[cheie] = continut
+
     rezultat: list[dict[str, Any]] = []
-    for rand_html in randuri_html:
-        if "id_sc_field_serie_doc_" not in rand_html or "id_sc_field_nr_doc_" not in rand_html:
+    for index in sorted(campuri):
+        rand = campuri[index]
+
+        def camp(nume: str, *, vizibil: bool = True) -> str:
+            ordine = (nume, f"hidden_{nume}") if vizibil else (f"hidden_{nume}", nume)
+            return next((v for k in ordine if (v := _curata_text(_fara_taguri(rand.get(k, ""))))), "")
+
+        nr_doc = camp("nr_doc")
+        nr_doc_raw = camp("nr_doc", vizibil=False).replace(".", "").strip()
+        if not nr_doc_raw:
             continue
-
-        def camp(camp_name: str, *, prefera_vizibil: bool = True) -> str:
-            return _camp_scriptcase_din_rand(rand_html, camp_name, prefera_vizibil=prefera_vizibil)
-
-        serie = camp("serie_doc")
-        nr_doc_afisat = camp("nr_doc")
-        nr_doc_hidden = camp("nr_doc", prefera_vizibil=False)
-        nr_doc_curat = (nr_doc_hidden or nr_doc_afisat or "").replace(".", "").strip()
-        if not serie and not nr_doc_curat:
-            continue
-
-        stare_html = _camp_html_scriptcase_din_rand(rand_html, "suma_platita")
-        stare_text = camp("suma_platita")
-        platita_portal = _camp_plata_confirmata(stare_text, stare_html)
-
-        rezultat.append(
-            {
-                "den_localitate": camp("den_localitate"),
-                "adresa": camp("adresa"),
-                "serie_doc": serie,
-                "nr_doc": nr_doc_afisat or nr_doc_curat,
-                "nr_doc_raw": nr_doc_curat,
-                "data_doc": camp("data_doc"),
-                "data_doc_iso": camp("data_doc", prefera_vizibil=False) if _este_data_iso(camp("data_doc", prefera_vizibil=False)) else None,
-                "total_factura": camp("total_val_doc_b"),
-                "suma_sold": camp("suma_sold"),
-                "data_sold": camp("data_sold"),
-                "total_de_plata": camp("total_suma"),
-                "data_scadenta": camp("data_scad"),
-                "data_gratie": camp("data_gratie"),
-                "stare_factura": stare_text,
-                "stare_factura_html": stare_html[:240],
-                "platita_portal": platita_portal,
-            }
-        )
-
-    if rezultat:
-        return rezultat
-
-    # Fallback pentru raspunsuri Scriptcase care nu includ randuri TR clasice.
-    for r in _randuri_din_spanuri(
-        html_text,
-        [
-            "den_localitate",
-            "adresa",
-            "serie_doc",
-            "nr_doc",
-            "data_doc",
-            "total_val_doc_b",
-            "suma_sold",
-            "data_sold",
-            "total_suma",
-            "data_scad",
-            "data_gratie",
-            "suma_platita",
-        ],
-        prefera_vizibil=True,
-    ):
-        stare_text = r.get("suma_platita")
-        rezultat.append(
-            {
-                "den_localitate": r.get("den_localitate"),
-                "adresa": r.get("adresa"),
-                "serie_doc": r.get("serie_doc"),
-                "nr_doc": r.get("nr_doc"),
-                "nr_doc_raw": r.get("nr_doc", "").replace(".", ""),
-                "data_doc": r.get("data_doc"),
-                "data_doc_iso": r.get("data_doc") if _este_data_iso(r.get("data_doc")) else None,
-                "total_factura": r.get("total_val_doc_b"),
-                "suma_sold": r.get("suma_sold"),
-                "data_sold": r.get("data_sold"),
-                "total_de_plata": r.get("total_suma"),
-                "data_scadenta": r.get("data_scad"),
-                "data_gratie": r.get("data_gratie"),
-                "stare_factura": stare_text,
-                "stare_factura_html": stare_text or "",
-                "platita_portal": _camp_plata_confirmata(stare_text, stare_text),
-            }
-        )
+        # O celulă vizibilă goală este relevantă; nu o substituim cu un câmp ascuns.
+        are_camp = "suma_platita" in rand or "hidden_suma_platita" in rand
+        stare_html = rand.get("suma_platita", rand.get("hidden_suma_platita", ""))
+        stare_text = _curata_text(_fara_taguri(stare_html))
+        data_ascunsa = camp("data_doc", vizibil=False)
+        rezultat.append({
+            "den_localitate": camp("den_localitate"),
+            "adresa": camp("adresa"),
+            "serie_doc": camp("serie_doc"),
+            "nr_doc": nr_doc or nr_doc_raw,
+            "nr_doc_raw": nr_doc_raw,
+            "data_doc": camp("data_doc"),
+            "data_doc_iso": data_ascunsa if _este_data_iso(data_ascunsa) else None,
+            "total_factura": camp("total_val_doc_b"),
+            "suma_sold": camp("suma_sold"),
+            "data_sold": camp("data_sold"),
+            "total_de_plata": camp("total_suma"),
+            "data_scadenta": camp("data_scad"),
+            "data_gratie": camp("data_gratie"),
+            "stare_factura": stare_text,
+            "stare_factura_html": stare_html[:240],
+            "camp_plata_prezent": are_camp,
+            "platita_portal": _camp_plata_confirmata(stare_text, stare_html),
+        })
     return rezultat
 
 
-def _camp_html_scriptcase_din_rand(rand_html: str, camp: str) -> str:
-    match = re.search(
-        rf'<span[^>]+id=["\']id_sc_field_(?:Hidden_)?{re.escape(camp)}_\d+["\'][^>]*>(.*?)</span>',
-        rand_html or "",
-        re.I | re.S,
-    )
-    return match.group(1) if match else ""
-
-
-def _camp_scriptcase_din_rand(rand_html: str, camp: str, *, prefera_vizibil: bool = True) -> str:
-    valori: dict[str, str] = {"vizibil": "", "ascuns": ""}
-    pattern = re.compile(
-        rf'<span[^>]+id=["\']id_sc_field_(Hidden_)?{re.escape(camp)}_\d+["\'][^>]*>(.*?)</span>',
-        re.I | re.S,
-    )
-    for ascuns, continut in pattern.findall(rand_html or ""):
-        cheie = "ascuns" if ascuns else "vizibil"
-        valori[cheie] = _curata_text(_fara_taguri(continut))
-    if prefera_vizibil:
-        return valori["vizibil"] or valori["ascuns"] or ""
-    return valori["ascuns"] or valori["vizibil"] or ""
-
-
 def _camp_plata_confirmata(text: Any, html_text: Any = None) -> bool:
-    combinat = f"{text or ''} {html_text or ''}".lower()
-    return any(marcaj in combinat for marcaj in ("✔", "✓", "platit", "achitat", "#00c000", "color:#00c000", "color: #00c000"))
+    """Recunoaste bifa, inclusiv variantele decodate gresit de Scriptcase."""
+    brut = unescape(f"{text or ''} {html_text or ''}")
+    variante = [brut]
+    for encoding in ("latin-1", "cp1252", "cp1250", "iso-8859-2"):
+        try:
+            variante.append(brut.encode(encoding).decode("utf-8"))
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+    for varianta in variante:
+        curat = _curata_text(_fara_taguri(varianta)).casefold()
+        if re.search(r"\b(?:nepl[ăa]tit[ăa]?|neachitat[ăa]?|par[țţt]ial(?:ă)?|nu\s+(?:este\s+)?(?:plătit[ăa]?|platit[ăa]?|achitat[ăa]?))\b", curat):
+            continue
+        if any(marcaj in curat for marcaj in ("✔", "✓", "\u00e2\u009c\u0094", "\u00e2\u009c\u0093", "âœ”", "âœ“")):
+            return True
+        if re.search(r"\b(?:plătit[ăa]?|platit[ăa]?|achitat[ăa]?)\b", curat):
+            return True
+    return False
 
 
 def _extrage_plati(html_text: str) -> list[dict[str, Any]]:
@@ -1327,49 +1277,60 @@ def _adresa_din_facturi(id_cont: str, facturi: list[dict[str, Any]], *, nume_loc
                 return adresa or None
     return None
 
+def _suma_facturii_de_achitat(item: dict[str, Any]) -> float | None:
+    valoare = _numar(item.get("total_factura"))
+    sold = _numar(item.get("suma_sold"))
+    total = _numar(item.get("total_de_plata"))
+    if valoare is None and total is not None and sold is not None:
+        valoare = round(total - sold, 2)
+    if valoare is None:
+        return round(max(0.0, total), 2) if total is not None else None
+    # Un sold pozitiv apartine facturilor precedente, nu facturii curente.
+    return round(max(0.0, valoare + min(sold or 0.0, 0.0)), 2)
+
+
 def _plata_potrivita_factura(item: dict[str, Any], plati: list[dict[str, Any]]) -> dict[str, Any] | None:
-    valoare_factura = _numar(item.get("total_factura") or item.get("total_de_plata"))
-    data_emitere = _data(item.get("data_doc_iso") or item.get("data_doc"))
-    if valoare_factura is None or valoare_factura <= 0:
+    emitere = _data(item.get("data_doc_iso") or item.get("data_doc"))
+    if emitere is None:
         return None
-
-    potriviri: list[tuple[date, dict[str, Any]]] = []
+    valori = [v for v in (_numar(item.get("total_factura")), _suma_facturii_de_achitat(item)) if v is not None and v > 0.005]
+    potriviri = []
     for plata in plati:
-        if not isinstance(plata, dict):
-            continue
-        valoare_plata = _numar(plata.get("suma"))
-        data_plata = _data(plata.get("data"))
-        if valoare_plata is None or data_plata is None:
-            continue
-        if abs(float(valoare_plata) - float(valoare_factura)) > 0.02:
-            continue
-        if data_emitere and data_plata < data_emitere:
-            continue
-        potriviri.append((data_plata, plata))
+        suma, moment = _numar(plata.get("suma")), _data(plata.get("data"))
+        if suma is not None and moment is not None and moment >= emitere and any(abs(suma - v) <= 0.02 for v in valori):
+            potriviri.append(plata)
+    return potriviri[0] if len(potriviri) == 1 else None
 
-    if not potriviri:
-        return None
-    potriviri.sort(key=lambda item_plata: item_plata[0])
-    return potriviri[0][1]
+
+def _asociaza_plati_neambigue(elemente, plati: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Pastrez inferenta numai daca o plata si o factura au corespondenta unica."""
+    candidati: dict[int, list[int]] = {}
+    for j, plata in enumerate(plati):
+        for i, (item, _, _) in enumerate(elemente):
+            if _plata_potrivita_factura(item, [plata]) is not None:
+                candidati.setdefault(j, []).append(i)
+    rezultat: dict[int, dict[str, Any]] = {}
+    pentru_factura: dict[int, list[int]] = {}
+    for j, indecsi in candidati.items():
+        for i in indecsi:
+            pentru_factura.setdefault(i, []).append(j)
+    for i, indecsi in pentru_factura.items():
+        if len(indecsi) == 1 and len(candidati[indecsi[0]]) == 1:
+            item = elemente[i][0]
+            if not item.get("camp_plata_prezent") and not item.get("platita_portal"):
+                rezultat[i] = plati[indecsi[0]]
+    return rezultat
 
 
 def _stare_factura(item: dict[str, Any], rest: float | None, plati: list[dict[str, Any]] | None = None) -> str:
     scadenta = _data(item.get("data_scadenta"))
-    azi = date.today()
-
     if item.get("platita_portal") or _camp_plata_confirmata(item.get("stare_factura"), item.get("stare_factura_html")):
         return "platita"
-
-    # Fallback de siguranta pentru raspunsuri in care Scriptcase nu returneaza
-    # bifa ca text. Folosim istoricul de plati doar ca supliment, nu ca sursa
-    # principala.
     if rest is not None and rest <= 0.005:
         return "platita"
-
-    if plati is not None and _plata_potrivita_factura(item, plati):
+    if not item.get("camp_plata_prezent") and plati and _plata_potrivita_factura(item, plati):
         return "platita"
-
-    return "scadenta" if scadenta and scadenta < azi else "neplatita"
+    return "scadenta" if scadenta and scadenta < date.today() else "neplatita"
 
 
 def _ultima_dupa_data(items: list[dict[str, Any]], camp_data: str) -> dict[str, Any] | None:

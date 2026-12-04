@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.3b11";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.3b17";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {
@@ -32,6 +32,14 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     this._yellowGridLastCheck = 0;
     this._yellowGridError = false;
     this._yellowGridDetailsState = new Map();
+    this._yellowGridPriceDays = new Map();
+    this._yellowGridPriceScroll = new Map();
+    this._yellowGridScrollUntil = 0;
+    this._yellowGridScrollPointer = null;
+    this._yellowGridScrollTimer = null;
+    this._yellowGridScrollListeners = null;
+    this._yellowGridRenderedMarkup = null;
+    this._lastRenderedTab = null;
   }
 
   set hass(hass) {
@@ -50,7 +58,39 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   }
 
   connectedCallback() {
+    this._yellowGridScrollListeners?.abort();
+    this._yellowGridScrollListeners = new AbortController();
+    const release = event => {
+      if (event.type !== "blur" && event.pointerId !== this._yellowGridScrollPointer) return;
+      if (this._yellowGridScrollPointer === null) return;
+      this._yellowGridScrollPointer = null;
+      this._yellowGridScrollUntil = Date.now() + 350;
+    };
+    for (const event of ["pointerup", "pointercancel", "blur"]) {
+      window.addEventListener(event, release, {capture: true, signal: this._yellowGridScrollListeners.signal});
+    }
     this._render();
+  }
+
+  disconnectedCallback() {
+    this._yellowGridScrollListeners?.abort();
+    clearTimeout(this._yellowGridScrollTimer);
+    this._yellowGridScrollTimer = null;
+    this._yellowGridScrollPointer = null;
+    this._yellowGridScrollUntil = 0;
+  }
+
+  _delayYellowGridRender() {
+    if (this._activeTab !== "yellowgrid") return false;
+    const remaining = this._yellowGridScrollUntil - Date.now();
+    if (this._yellowGridScrollPointer === null && remaining <= 0) return false;
+    if (this._yellowGridScrollTimer === null) {
+      this._yellowGridScrollTimer = setTimeout(() => {
+        this._yellowGridScrollTimer = null;
+        if (this.isConnected) this._render();
+      }, Math.max(100, remaining));
+    }
+    return true;
   }
 
   _shouldDelayRenderForInteraction() {
@@ -337,6 +377,113 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     </section>`;
   }
 
+  _yellowGridPriceData(mapping, key) {
+    const entity = this._yellowGridEntity(mapping, key);
+    const plan = entity?.attributes || {};
+    const intervals = Array.isArray(plan.intervale) && entity?.state !== "unavailable" && entity?.state !== "unknown" && plan.stare === "publicate" ? plan.intervale : [];
+    return { plan, intervals };
+  }
+
+  _yellowGridPriceFormat(value) {
+    return typeof value === "number" && Number.isFinite(value)
+      ? new Intl.NumberFormat("ro-RO", {minimumFractionDigits: 2, maximumFractionDigits: 4}).format(value) : "—";
+  }
+
+  _yellowGridPriceTime(iso, offset = false) {
+    const date = new Date(iso || "");
+    if (!Number.isFinite(date.getTime())) return "—";
+    return new Intl.DateTimeFormat("ro-RO", {timeZone: "Europe/Bucharest", hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(offset ? {timeZoneName: "shortOffset"} : {})}).format(date);
+  }
+
+  _yellowGridPriceDate(value) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(value || "") ? value.split("-").reverse().join(".") : "";
+  }
+
+  _yellowGridPriceCurrent(row, now = Date.now()) {
+    return Date.parse(row.start) <= now && now < Date.parse(row.end);
+  }
+
+  _yellowGridPriceRange(row, ambiguous = false) {
+    return `${this._yellowGridPriceTime(row.start, ambiguous)} – ${this._yellowGridPriceTime(row.end, ambiguous)}`;
+  }
+
+  _yellowGridPricePlan(mapping, key, title, detailsKey) {
+    const {plan, intervals} = this._yellowGridPriceData(mapping, key);
+    const detailsOpen = this._yellowGridDetailsState.get(detailsKey) === true;
+    const summary = `${title}${plan.data ? ` · ${this._yellowGridPriceDate(plan.data)}` : ""}${intervals.length ? ` · ${intervals.length} intervale` : ""}`;
+    const explanation = plan.stare === "nepublicate" ? "Prețurile nu sunt încă publicate." : "Date indisponibile sau incomplete. Se vor solicita din nou automat.";
+    const times = intervals.map(r => this._yellowGridPriceTime(r.start));
+    const duplicates = new Set(times.filter((t, i) => times.indexOf(t) !== i));
+    const minImport = Math.min(...intervals.map(r => r.import_price));
+    const maxExport = Math.max(...intervals.map(r => r.export_price));
+    const now = Date.now();
+    const price = v => this._escape(this._yellowGridPriceFormat(v));
+    return `<details class="yg-energy-details yg-prices-details" data-yellowgrid-details-key="${this._escape(detailsKey)}" ${detailsOpen ? "open" : ""}>
+      <summary>${this._escape(summary)}</summary>
+      ${intervals.length ? `<div class="yg-price-table-wrap" data-yg-price-scroll="${this._escape(detailsKey)}"><table class="yg-price-table"><thead><tr><th>Interval (RO)</th><th>Import</th><th>Export</th><th>PZU import</th><th>PZU export</th></tr></thead><tbody>
+        ${intervals.map((row) => {
+          const current = this._yellowGridPriceCurrent(row, now);
+          const ambiguous = duplicates.has(this._yellowGridPriceTime(row.start)) || duplicates.has(this._yellowGridPriceTime(row.end)) || row.start.slice(-6) !== row.end.slice(-6);
+          return `<tr class="${current ? "yg-price-current" : ""}"><td>${this._escape(this._yellowGridPriceRange(row, ambiguous))}${current ? ' <small>Acum</small>' : ''}</td><td class="${row.import_price === minImport ? 'yg-price-min' : ''}">${price(row.import_price)}</td><td class="${row.export_price === maxExport ? 'yg-price-max' : ''}">${price(row.export_price)}</td><td>${price(row.pzu_import_price)}</td><td>${price(row.pzu_export_price)}</td></tr>`;
+        }).join("")}
+      </tbody></table></div>` : `<div class="empty">${this._escape(explanation)}</div>`}
+    </details>`;
+  }
+
+  _yellowGridPriceChart(mapping, detailsKey) {
+    const tomorrow = this._yellowGridPriceDays.get(detailsKey) === "tomorrow";
+    const day = tomorrow ? "tomorrow" : "today";
+    const {plan, intervals} = this._yellowGridPriceData(mapping, `prices_${day}`);
+    const date = this._yellowGridPriceDate(plan.data);
+    const now = Date.now();
+    const fmt = v => this._yellowGridPriceFormat(v);
+    const valid = intervals.length > 0;
+    const all = intervals.flatMap(r => [r.import_price, r.export_price]).filter(Number.isFinite);
+    const lo = Math.min(0, ...all), hi = Math.max(0, ...all);
+    const left = 51, top = 13, width = 620, height = 150;
+    const y = v => top + (hi - v) / (hi - lo || 1) * height;
+    const dx = width / (intervals.length || 1);
+    const current = intervals.findIndex(r => this._yellowGridPriceCurrent(r, now));
+    const plot = valid ? `<svg class="yg-price-chart" viewBox="0 0 690 194" role="img" aria-label="Grafic prețuri import și export, RON/kWh">
+      ${Array.from({length: 5}, (_, i) => lo + (hi-lo)*i/4).map(v => `<line x1="${left}" x2="${left+width}" y1="${y(v)}" y2="${y(v)}" class="yg-price-gridline"/><text x="${left-7}" y="${y(v)+4}" text-anchor="end">${this._escape(fmt(v))}</text>`).join("")}
+      ${intervals.map((r,i) => {const a = y(r.export_price), zero = y(0); return `<rect x="${left+i*dx+dx*.13}" y="${Math.min(a,zero)}" width="${dx*.74}" height="${Math.max(.4,Math.abs(a-zero))}" class="yg-price-bar"/>`;}).join("")}
+      <path d="${intervals.map((r,i) => `${i ? 'L' : 'M'} ${left+i*dx} ${y(r.import_price)} H ${left+(i+1)*dx}`).join(' ')}" class="yg-price-import-line"/>
+      ${current >= 0 ? `<rect x="${left+current*dx}" y="${top}" width="${dx}" height="${height}" class="yg-price-chart-current"/>` : ""}
+      ${[0, .25, .5, .75, 1].map((v,i) => `<text x="${left+width*v}" y="185" text-anchor="${i===0?'start':i===4?'end':'middle'}">${i===4?'24:00':this._escape(this._yellowGridPriceTime(intervals[Math.floor(v*intervals.length)].start))}</text>`).join('')}
+      ${intervals.map((r,i) => `<rect x="${left+i*dx}" y="${top}" width="${dx}" height="${height}" fill="transparent"><title>${this._escape(`${this._yellowGridPriceRange(r, intervals.length !== 96)} | Import ${fmt(r.import_price)} | Export ${fmt(r.export_price)} RON/kWh`)}</title></rect>`).join('')}
+      </svg>` : `<div class="empty">${plan.stare === 'nepublicate' ? 'Prețurile nu sunt încă publicate.' : 'Tarife indisponibile sau incomplete.'}</div>`;
+    const extremes = [["Import minim", "import_min"], ["Import maxim", "import_max"], ["Export minim", "export_min"], ["Export maxim", "export_max"]];
+    const updated = Date.parse(plan.actualizat_la || "");
+    const fresh = valid && Number.isFinite(updated) && now >= updated && now-updated <= 3600000;
+    const updatedText = Number.isFinite(updated) ? new Intl.DateTimeFormat('ro-RO', {timeZone:'Europe/Bucharest', dateStyle:'short', timeStyle:'short'}).format(updated) : '—';
+    return `<section class="yg-price-graph-card">
+      <div class="yg-price-graph-head"><strong>Evoluția tarifelor ${this._escape(date)}</strong><div class="yg-price-tabs" role="group" aria-label="Ziua tarifelor">${['today','tomorrow'].map(d => `<button type="button" data-yg-price-day="${d}" data-yg-price-key="${this._escape(detailsKey)}" aria-pressed="${d===day}" class="${d===day?'selected':''}">${d==='today'?'Astăzi':'Mâine'}</button>`).join('')}</div></div>
+      ${plot}
+      <div class="yg-price-legend"><span><i class="yg-price-export-swatch"></i>Export</span><span><i class="yg-price-import-swatch"></i>Import</span>${current>=0?'<span>▏ Interval curent</span>':''}<span>Ora României · RON/kWh</span></div>
+      <div class="yg-price-extremes">${extremes.map(([label,field]) => {
+        const key = `price_${field}_${day}`, entity = this._yellowGridEntity(mapping,key);
+        const attr = entity?.attributes || {};
+        const value = this._yellowGridFormatted(mapping,key,'RON/kWh',4);
+        return `<div><small>${label}</small><strong>${this._escape(value)}</strong><small>${attr.start && attr.end ? this._escape(this._yellowGridPriceRange(attr, intervals.length !== 96)) : '—'}</small></div>`;
+      }).join('')}</div>
+      <div class="yg-price-meta"><span>Ultima preluare: ${this._escape(updatedText)}</span><span class="${fresh?'yg-price-fresh':'yg-price-stale'}">${fresh?'Date actuale':valid?'Date vechi sau fără marcaj de timp':plan.stare==='nepublicate'?'Nepublicate':'Indisponibile'}</span></div>
+    </section>`;
+  }
+
+  _yellowGridPrices(mapping, detailsKey) {
+    if (!mapping.prices_today && !mapping.price_import_current) return "";
+    return `<div class="yg-group-head"><ha-icon icon="mdi:cash-clock"></ha-icon><h3>Prețuri energie</h3><span>RON/kWh · intervale de 15 minute</span></div>
+      <div class="yg-metrics">
+        ${this._yellowGridMetric("Import curent", this._yellowGridFormatted(mapping, "price_import_current", "RON/kWh", 4), "mdi:transmission-tower-import")}
+        ${this._yellowGridMetric("Export curent", this._yellowGridFormatted(mapping, "price_export_current", "RON/kWh", 4), "mdi:transmission-tower-export")}
+        ${this._yellowGridMetric("PZU import curent", this._yellowGridFormatted(mapping, "price_pzu_import_current", "RON/kWh", 4), "mdi:chart-line")}
+        ${this._yellowGridMetric("PZU export curent", this._yellowGridFormatted(mapping, "price_pzu_export_current", "RON/kWh", 4), "mdi:chart-line")}
+      </div>
+      ${this._yellowGridPriceChart(mapping, detailsKey)}
+      ${this._yellowGridPricePlan(mapping, "prices_today", "Prețuri astăzi", `${detailsKey}:prices_today`)}
+      ${this._yellowGridPricePlan(mapping, "prices_tomorrow", "Prețuri mâine", `${detailsKey}:prices_tomorrow`)}`;
+  }
+
   _renderYellowGrid() {
     const accounts = this._yellowGridAccounts();
     if (!accounts.length) {
@@ -362,7 +509,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
           </section>` : ""}
           ${installations.map((installation, installationIndex) => {
             const entities = installation.senzori || {};
-            const detailsKey = `${accountIndex}:${installationIndex}`;
+            const detailsKey = entities.prices_today || entities.state || Object.values(entities)[0] || `${accountIndex}:${installationIndex}`;
             const detailsOpen = this._yellowGridDetailsState.get(detailsKey) === true;
             const onlineState = this._yellowGridEntity(entities, "state")?.state;
             const online = onlineState === "Online";
@@ -377,6 +524,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
                 <span class="pill ${online ? "paid" : "unknown"}">${this._escape(onlineState && onlineState !== "unavailable" && onlineState !== "unknown" ? onlineState : "Indisponibil")}</span>
               </header>
               ${this._yellowGridLiveFlow(entities)}
+              ${this._yellowGridPrices(entities, detailsKey)}
               <div class="yg-group-head"><ha-icon icon="mdi:lightning-bolt"></ha-icon><h3>Puteri instantanee</h3></div>
               <div class="yg-metrics">
                 ${this._yellowGridMetric("Producție totală", this._yellowGridPowerDisplay(entities, "production_w"), "mdi:solar-power-variant")}
@@ -402,7 +550,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
                   ["load_from_grid_kwh", "Din rețea", "#488de0"],
                 ])}
               </div>
-              <details class="yg-energy-details" data-yellowgrid-details-key="${detailsKey}" ${detailsOpen ? "open" : ""}>
+              <details class="yg-energy-details" data-yellowgrid-details-key="${this._escape(detailsKey)}" ${detailsOpen ? "open" : ""}>
                 <summary>Vezi toate fluxurile energetice în kWh</summary>
                 <div class="yg-energy-grid">
                 ${this._yellowGridFlow(entities, [
@@ -3763,6 +3911,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     return `
       :host { display:block; min-height:100vh; background:radial-gradient(circle at -70px -90px,#07111f 0,#10223d 250px,transparent 252px),radial-gradient(circle at 100% 0,rgba(78,161,255,.15),transparent 420px),linear-gradient(180deg,#eef4fb 0%,#f7f9fc 42%,#eef3f8 100%); color:#142033; font-family:var(--paper-font-body1_-_font-family, Roboto, Arial, sans-serif); }
       * { box-sizing:border-box; }
+      :host([data-yg-active]) { overflow-anchor:none; }
       .wrap { max-width:1280px; margin:0 auto; padding:28px clamp(16px,4vw,42px) 48px; }
       .distribution-grid { display:grid; gap:18px; }
       .yg-live-flow-wrap { margin:4px 0 18px; border-radius:22px; padding:18px 18px 12px; background:color-mix(in srgb,var(--card-background-color) 84%,#103c53); border:1px solid color-mix(in srgb,var(--divider-color) 76%,#3690aa); overflow:hidden; }
@@ -3841,6 +3990,37 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       .yg-group-head ha-icon { color:var(--primary-color); width:22px; height:22px; }
       .yg-group-head h3 { margin:0; font-size:17px; }
       .yg-group-head span { margin-left:auto; color:var(--secondary-text-color); font-size:12px; }
+
+      .yg-price-graph-card { margin-top:12px; border:1px solid var(--divider-color); border-radius:14px; padding:14px; }
+      .yg-price-graph-head,.yg-price-meta,.yg-price-legend { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+      .yg-price-tabs { display:flex; gap:4px; }
+      .yg-price-tabs button { font:inherit; font-size:12px; border:1px solid var(--divider-color); border-radius:8px; background:var(--card-background-color); color:var(--primary-text-color); padding:7px 12px; cursor:pointer; }
+      .yg-price-tabs button.selected { background:var(--primary-color); color:var(--text-primary-color,#fff); }
+      .yg-price-chart { display:block; width:100%; margin-top:12px; }
+      .yg-price-chart text { font-size:10px; fill:var(--secondary-text-color); }
+      .yg-price-gridline { stroke:var(--divider-color); stroke-width:1; }
+      .yg-price-bar { fill:#16965f; opacity:.8; }
+      .yg-price-import-line { stroke:#e06b69; stroke-width:2; fill:none; }
+      .yg-price-chart-current { fill:#eab308; fill-opacity:.18; stroke:#eab308; stroke-width:1; }
+      .yg-price-legend,.yg-price-meta { font-size:11px; color:var(--secondary-text-color); }
+      .yg-price-legend { justify-content:center; }
+      .yg-price-legend i { display:inline-block; width:11px; height:8px; border-radius:2px; margin-right:4px; }
+      .yg-price-export-swatch { background:#16965f; } .yg-price-import-swatch { background:#e06b69; }
+      .yg-price-extremes { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:8px; margin:12px 0; }
+      .yg-price-extremes > div { border:1px solid var(--divider-color); border-radius:9px; padding:9px; display:grid; gap:4px; }
+      .yg-price-extremes small { color:var(--secondary-text-color); font-size:11px; }
+      .yg-price-extremes strong { font-size:14px; }
+      .yg-price-current { background:rgba(59,130,246,.16); }
+      .yg-price-current small { color:var(--primary-color); font-weight:700; }
+      .yg-price-min { color:var(--primary-color); font-weight:700; }
+      .yg-price-max,.yg-price-fresh { color:var(--success-color,#16965f); font-weight:700; }
+      .yg-price-stale { color:var(--warning-color,#eab308); }
+      .yg-prices-details { margin-top:12px; }
+      .yg-price-table-wrap { max-height:350px; overflow:auto; overscroll-behavior:contain; overflow-anchor:none; margin-top:12px; }
+      .yg-price-table { border-collapse:collapse; width:100%; min-width:540px; font-size:12px; font-variant-numeric:tabular-nums; }
+      .yg-price-table th,.yg-price-table td { border-bottom:1px solid var(--divider-color); padding:9px 10px; text-align:right; white-space:nowrap; }
+      .yg-price-table th { position:sticky; top:0; background:var(--card-background-color); color:var(--secondary-text-color); }
+      .yg-price-table th:first-child,.yg-price-table td:first-child { text-align:left; }
       .yg-energy-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
       .yg-flow-group { min-width:0; padding:16px; border-radius:16px; background:color-mix(in srgb,var(--primary-background-color) 86%,var(--card-background-color)); border:1px solid var(--divider-color); }
       .yg-flow-group h4 { color:var(--primary-text-color); font-size:14px; margin:0 0 13px; }
@@ -4393,11 +4573,39 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   }
 
   _bindEvents() {
+    this.shadowRoot.querySelectorAll("[data-yg-price-scroll]").forEach(el => {
+      const key = el.getAttribute("data-yg-price-scroll");
+      // Do not rebuild the table while a wheel, touch or scrollbar gesture is active.
+      el.addEventListener("wheel", () => { this._yellowGridScrollUntil = Date.now() + 350; }, {passive: true});
+      el.addEventListener("pointerdown", event => {
+        this._yellowGridScrollPointer = event.pointerId;
+        this._yellowGridScrollUntil = Date.now() + 350;
+      }, {passive: true});
+      el.addEventListener("scroll", () => {
+        if (!el.isConnected || !el.closest("details")?.open) return;
+        const previous = this._yellowGridPriceScroll.get(key);
+        const current = [el.scrollTop, el.scrollLeft];
+        if (previous && previous[0] === current[0] && previous[1] === current[1]) return;
+        this._yellowGridPriceScroll.set(key, current);
+        this._yellowGridScrollUntil = Date.now() + 350;
+      }, {passive: true});
+    });
+    this.shadowRoot.querySelectorAll("[data-yg-price-day]").forEach(button => {
+      button.addEventListener("click", () => {
+        this._yellowGridPriceDays.set(button.getAttribute("data-yg-price-key"), button.getAttribute("data-yg-price-day"));
+        this._render();
+      });
+    });
     this.shadowRoot.querySelectorAll("[data-yellowgrid-details-key]").forEach((details) => {
       details.addEventListener("toggle", () => {
         if (!details.isConnected) return;
         const key = details.getAttribute("data-yellowgrid-details-key");
         if (key) this._yellowGridDetailsState.set(key, details.open);
+        if (details.open) {
+          const el = details.querySelector('[data-yg-price-scroll]');
+          const pos = el && this._yellowGridPriceScroll.get(el.getAttribute('data-yg-price-scroll'));
+          if (pos) { el.scrollTop = pos[0]; el.scrollLeft = pos[1]; }
+        }
       });
     });
     this.shadowRoot.querySelectorAll("[data-tab]").forEach((button) => {
@@ -4934,8 +5142,14 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   }
 
   _render() {
-    if (!this.shadowRoot) return;
+    if (!this.shadowRoot || this._delayYellowGridRender()) return;
+    clearTimeout(this._yellowGridScrollTimer);
+    this._yellowGridScrollTimer = null;
     const distributionScroll = new Map();
+    const priceScroll = this._yellowGridPriceScroll;
+    this.shadowRoot.querySelectorAll('[data-yg-price-scroll]').forEach(el => {
+      if (el.closest('details')?.open) priceScroll.set(el.getAttribute('data-yg-price-scroll'), [el.scrollTop, el.scrollLeft]);
+    });
     // Salvam imediat starea sectiunilor YellowGrid inainte de inlocuirea DOM-ului.
     // Altfel, actualizarile frecvente hass inchid automat un <details> deschis.
     this.shadowRoot.querySelectorAll?.('[data-yellowgrid-details-key]').forEach((element) => {
@@ -4947,11 +5161,13 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       if (key) distributionScroll.set(key, element.scrollLeft);
     });
     if (!this._hass) {
+      this._yellowGridRenderedMarkup = null;
+      this._lastRenderedTab = null;
       this.shadowRoot.innerHTML = `<style>${this._styles()}</style><div class="wrap"><section class="panel-card"><div class="empty">Se încarcă datele...</div></section></div>`;
       return;
     }
     const summary = this._summary();
-    this.shadowRoot.innerHTML = `
+    const markup = `
       <style>${this._styles()}</style>
       <div class="wrap">
         ${this._renderHero(summary.attrs)}
@@ -4960,12 +5176,41 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         <main>${this._renderContent(summary)}</main>
       </div>
     `;
+    const isYellowGrid = this._activeTab === "yellowgrid";
+    const preservePage = isYellowGrid && this._lastRenderedTab === "yellowgrid";
+    this.toggleAttribute("data-yg-active", isYellowGrid);
+    // Avoid replacing identical markup on unrelated HA state updates.
+    if (preservePage && markup === this._yellowGridRenderedMarkup) return;
+    const pageScroll = preservePage ? this._captureYellowGridPageScroll() : [];
+    this.shadowRoot.innerHTML = markup;
+    this._yellowGridRenderedMarkup = isYellowGrid ? markup : null;
+    this._lastRenderedTab = this._activeTab;
+    this.shadowRoot.querySelectorAll('[data-yg-price-scroll]').forEach(el => {
+      const pos = priceScroll.get(el.getAttribute('data-yg-price-scroll'));
+      if (pos && el.closest("details")?.open) { el.scrollTop = pos[0]; el.scrollLeft = pos[1]; }
+    });
     distributionScroll.forEach((scrollLeft, key) => {
       const selectorKey = globalThis.CSS?.escape ? globalThis.CSS.escape(key) : key.replace(/[\"\\]/g, '\\$&');
       const element = this.shadowRoot.querySelector(`[data-distribution-scroll-key="${selectorKey}"]`);
       if (element) element.scrollLeft = scrollLeft;
     });
     this._bindEvents();
+    // Restore the outer containers after the inner tables, without scrolling them into view.
+    for (const [element, top, left] of pageScroll) {
+      if (element.isConnected) element.scrollTo({top, left, behavior: "instant"});
+    }
+  }
+
+  _captureYellowGridPageScroll() {
+    const elements = new Set();
+    // HA can host the panel in multiple nested shadow roots / scroll containers.
+    for (let node = this; node; node = node.parentElement || node.getRootNode()?.host || null) {
+      if (node instanceof HTMLElement && (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth)) {
+        elements.add(node);
+      }
+    }
+    if (document.scrollingElement) elements.add(document.scrollingElement);
+    return Array.from(elements, element => [element, element.scrollTop, element.scrollLeft]);
   }
 }
 

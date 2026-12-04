@@ -134,12 +134,35 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
             config_entry=intrare,
         )
 
+        self.coordonator_preturi = None
+        self._task_preturi_initial = None
+        if self.cheie_furnizor == FURNIZOR_YELLOWGRID:
+            from .yellowgrid_coordonator_preturi import CoordonatorPreturiYellowGrid
+            self.coordonator_preturi = CoordonatorPreturiYellowGrid(self)
+
         if self.cheie_furnizor == "eon":
             self._porneste_refresh_eon_in_fundal()
         if self.cheie_furnizor == "retele_electrice":
             self._porneste_actualizare_contor_retele_in_fundal()
 
+    def porneste_preturi_yellowgrid(self) -> None:
+        if self.coordonator_preturi is not None and self._task_preturi_initial is None:
+            self._task_preturi_initial = self.hass.async_create_background_task(
+                self.coordonator_preturi.async_refresh(), "utilitati_romania_yellowgrid_preturi_initial",
+            )
+
     async def async_inchide(self) -> None:
+        if self._task_preturi_initial is not None:
+            self._task_preturi_initial.cancel()
+            try:
+                await self._task_preturi_initial
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._task_preturi_initial = None
+        if self.coordonator_preturi is not None:
+            await self.coordonator_preturi.async_shutdown()
+
         if self._task_refresh_initial_deer is not None:
             self._task_refresh_initial_deer.cancel()
             try:

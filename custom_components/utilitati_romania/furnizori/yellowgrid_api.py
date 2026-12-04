@@ -168,6 +168,7 @@ class SesiuneYellowGrid:
         self._valid_until = 0.0
         self._customer_id: str | None = None
         self._auth_lock = asyncio.Lock()
+        self._get_lock = asyncio.Lock()
         self._client_key_lock = asyncio.Lock()
         self._client_key: str | None = None
         self._client_key_expires = 0.0
@@ -373,16 +374,17 @@ class SesiuneYellowGrid:
             self._set_tokens(response)
 
     async def get(self, path: str) -> Any:
-        await self.authenticate()
-        for attempt in range(2):
-            try:
-                return await self._request(path, auth=True)
-            except EroareAutentificare:
-                if attempt:
-                    raise
-                self._access = None
-                await self.authenticate()
-        raise EroareAutentificare("YellowGrid: autentificare imposibila")
+        async with self._get_lock:
+            await self.authenticate()
+            for attempt in range(2):
+                try:
+                    return await self._request(path, auth=True)
+                except EroareAutentificare:
+                    if attempt:
+                        raise
+                    self._access = None
+                    await self.authenticate()
+            raise EroareAutentificare("YellowGrid: autentificare imposibila")
 
     async def get_plants(self) -> list[dict[str, Any]]:
         await self.authenticate()
