@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
@@ -37,6 +38,7 @@ _LOGGER = logging.getLogger(__name__)
 STATUSURI_ACCEPTATE = {LICENTA_STATUS_ACTIVA, LICENTA_STATUS_TRIAL}
 VERSIUNE_STORAGE_LICENTA = 1
 CHEIE_STORAGE_LICENTA = f"{DOMENIU}_licenta"
+FUS_ORAR_LICENTA = ZoneInfo("Europe/Bucharest")
 
 
 def normalizeaza_cheia_licenta(cheie: str | None) -> str:
@@ -58,6 +60,8 @@ class RezultatLicenta:
     verificata_la: str | None = None
     eroare_conectare: bool = False
     username: str | None = None
+    creata_la: str | None = None
+    context_expirare: str | None = None
 
     def ca_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +69,8 @@ class RezultatLicenta:
             "status": self.status,
             "plan": self.plan,
             "expires_at": self.expira_la,
+            "created_at": self.creata_la,
+            "expiry_scope": self.context_expirare,
             "message": self.mesaj,
             "checked_at": self.verificata_la,
             "connection_error": self.eroare_conectare,
@@ -182,7 +188,9 @@ async def async_valideaza_licenta(
                 mesaj=data.get("message") or data.get("error"),
                 verificata_la=_acum_utc_iso(),
                 eroare_conectare=False,
-                username=str(data.get("username", "")).strip() or None,
+                username=str(data.get("username") or "").strip() or None,
+                creata_la=data.get("created_at"),
+                context_expirare=data.get("expiry_scope"),
             )
 
     except (ClientError, TimeoutError, ValueError) as err:
@@ -265,6 +273,8 @@ async def async_verifica_licenta(
                 mesaj=cache.get("message"),
                 verificata_la=cache.get("checked_at"),
                 username=cache.get("username"),
+                creata_la=cache.get("created_at"),
+                context_expirare=cache.get("expiry_scope"),
             )
 
         cache_global = storage.get(DATE_VERIFICARE_LICENTA) if isinstance(storage, dict) else {}
@@ -281,9 +291,49 @@ async def async_verifica_licenta(
                 mesaj=cache_global.get("message"),
                 verificata_la=cache_global.get("checked_at"),
                 username=cache_global.get("username"),
+                creata_la=cache_global.get("created_at"),
+                context_expirare=cache_global.get("expiry_scope"),
             )
 
     return rezultat
+
+
+def _formateaza_data_licenta(valoare: str | None) -> str:
+    if not isinstance(valoare, str) or not valoare.strip():
+        return "—"
+    try:
+        data = datetime.fromisoformat(valoare.replace("Z", "+00:00"))
+        if data.tzinfo is None:
+            data = data.replace(tzinfo=UTC)
+        return data.astimezone(FUS_ORAR_LICENTA).strftime("%d.%m.%Y")
+    except (ValueError, OverflowError):
+        return "—"
+
+
+def eroare_formular_licenta(
+    rezultat: RezultatLicenta | None,
+) -> tuple[str, dict[str, str]]:
+    """Selectează eroarea tradusă și datele disponibile, fără a deduce date lipsă."""
+    if rezultat is None or rezultat.valida or rezultat.eroare_conectare:
+        return "licenta_invalida", {}
+    if rezultat.status != LICENTA_STATUS_EXPIRATA:
+        return "licenta_invalida", {}
+
+    context = rezultat.context_expirare
+    if context == "trial_user":
+        cod = "licenta_trial_expirata"
+    elif context == "trial_fingerprint" or (
+        context is None and rezultat.plan == "trial_90d"
+    ):
+        # Worker-ele mai vechi nu disting sursa TRIAL; folosim mesajul neutru.
+        cod = "licenta_trial_instalare_expirata"
+    else:
+        cod = "licenta_expirata"
+
+    return cod, {
+        "data_creare": _formateaza_data_licenta(rezultat.creata_la),
+        "data_expirare": _formateaza_data_licenta(rezultat.expira_la),
+    }
 
 
 def valideaza_rezultat_licenta(rezultat: RezultatLicenta) -> None:
@@ -295,7 +345,7 @@ def valideaza_rezultat_licenta(rezultat: RezultatLicenta) -> None:
     if rezultat.status == LICENTA_STATUS_INVALIDA:
         raise EroareLicenta("licenta_invalida")
     if rezultat.status == LICENTA_STATUS_EXPIRATA:
-        raise EroareLicenta("licenta_expirata")
+        raise EroareLicenta(rezultat.mesaj or "Licența a expirat.")
     if rezultat.status == LICENTA_STATUS_REVOCATA:
         raise EroareLicenta("licenta_revocata")
     if rezultat.status == LICENTA_STATUS_PRODUS_INVALID:

@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.3b17";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.3";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {
@@ -3309,9 +3309,9 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     const licenseValue = this._licenseDraft || entities.currentCode || "";
     const licenseStatus = String(lic.status || "").toLowerCase();
     const licensePlan = String(lic.plan || "").toLowerCase();
-    const isTrial = licenseStatus.includes("trial") || licensePlan.includes("trial");
-    const isFullLicense = licenseStatus.includes("active") && !isTrial;
-    const active = isFullLicense || isTrial;
+    const active = licenseStatus === "active" || licenseStatus === "trial";
+    const isTrial = active && (licenseStatus === "trial" || licensePlan.includes("trial"));
+    const isFullLicense = licenseStatus === "active" && !isTrial;
     const supportTitle = isFullLicense ? "Susține în continuare dezvoltarea proiectului" : "Susține dezvoltarea proiectului";
     const supportText = isFullLicense
       ? "Ai deja o licență activă. Dacă integrarea îți este utilă, poți susține în continuare dezvoltarea, mentenanța și adaptarea proiectului atunci când furnizorii schimbă portalurile, aplicațiile sau API-urile folosite."
@@ -3337,7 +3337,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         <div class="details-grid">
           <div><span>Plan</span><strong>${this._escape(lic.plan)}</strong></div>
           <div><span>Cont</span><strong>${this._escape(lic.account)}</strong></div>
-          <div><span>Licență activă</span><strong>${this._escape(lic.key || "—")}</strong></div>
+          <div><span>Cod licență</span><strong>${this._escape(lic.key || "—")}</strong></div>
           <div><span>Ultima verificare</span><strong>${this._escape(this._date(lic.checked))}</strong></div>
         </div>
       </section>

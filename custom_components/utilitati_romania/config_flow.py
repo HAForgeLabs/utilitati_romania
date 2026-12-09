@@ -92,6 +92,7 @@ from .licentiere import (
     async_obtine_licenta_globala,
     async_salveaza_licenta_globala,
     async_valideaza_licenta,
+    eroare_formular_licenta,
     valideaza_rezultat_licenta,
 )
 from .naming import build_location_alias
@@ -242,6 +243,8 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
         erori_externe: dict[str, str] | None = None,
     ) -> ConfigFlowResult:
         erori: dict[str, str] = dict(erori_externe or {})
+        rezultat_licenta = None
+        placeholders_licenta: dict[str, str] = {}
 
         if not self._furnizor:
             return await self.async_step_user()
@@ -277,7 +280,7 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                 )
                 valideaza_rezultat_licenta(rezultat_licenta)
             except Exception as err:
-                erori["base"] = "licenta_invalida"
+                erori["base"], placeholders_licenta = eroare_formular_licenta(rezultat_licenta)
                 if self._furnizor == FURNIZOR_YELLOWGRID:
                     await async_salvare_diagnostic_yellowgrid(
                         self.hass, operatie="configurare", rezultat="eroare",
@@ -483,7 +486,10 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
             ),
             data_schema=vol.Schema(schema_items),
             errors=erori,
-            description_placeholders={"furnizor": clasa_furnizor.nume_prietenos},
+            description_placeholders={
+                "furnizor": clasa_furnizor.nume_prietenos,
+                **placeholders_licenta,
+            },
         )
 
     async def async_step_conectare_yellowgrid(
@@ -1134,6 +1140,8 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
     ) -> ConfigFlowResult:
         """Creează entry-ul global de administrare fără a-l expune ca furnizor normal."""
         erori: dict[str, str] = {}
+        rezultat_licenta = None
+        placeholders_licenta: dict[str, str] = {}
         licenta_globala = await async_obtine_licenta_globala(self.hass)
 
         if user_input is None:
@@ -1150,13 +1158,8 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
             try:
                 rezultat_licenta = await async_valideaza_licenta(self.hass, cheie, utilizator)
                 valideaza_rezultat_licenta(rezultat_licenta)
-            except Exception as err:
-                erori["base"] = "licenta_invalida"
-                if este_yellowgrid:
-                    await async_salvare_diagnostic_yellowgrid(
-                        self.hass, operatie="optiuni", rezultat="eroare",
-                        etapa="licenta", eroare=err,
-                    )
+            except Exception:
+                erori["base"], placeholders_licenta = eroare_formular_licenta(rezultat_licenta)
             else:
                 await async_salveaza_licenta_globala(
                     self.hass,
@@ -1188,7 +1191,10 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                 ): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
             }
         )
-        return self.async_show_form(step_id="admin_bootstrap", data_schema=schema, errors=erori)
+        return self.async_show_form(
+            step_id="admin_bootstrap", data_schema=schema, errors=erori,
+            description_placeholders=placeholders_licenta,
+        )
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
         self._furnizor = entry_data[CONF_FURNIZOR]
@@ -1612,6 +1618,8 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         erori: dict[str, str] = {}
+        rezultat_licenta = None
+        placeholders_licenta: dict[str, str] = {}
         este_yellowgrid = self._config_entry.data.get(CONF_FURNIZOR) == FURNIZOR_YELLOWGRID
         if este_yellowgrid and user_input is not None:
             normalizate = _date_normalizate_yellowgrid(user_input)
@@ -1640,7 +1648,7 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
                 )
                 valideaza_rezultat_licenta(rezultat_licenta)
             except Exception:
-                erori["base"] = "licenta_invalida"
+                erori["base"], placeholders_licenta = eroare_formular_licenta(rezultat_licenta)
             else:
                 await async_salveaza_licenta_globala(
                     self.hass, cheie_licenta, utilizator_licenta, rezultat_licenta
@@ -1715,6 +1723,7 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
                     vol.Required(CONF_CHEIE_LICENTA, default=cheie_implicita): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
                 }),
                 errors=erori,
+                description_placeholders=placeholders_licenta,
             )
 
         util_implicit = self._config_entry.options.get(
@@ -1874,6 +1883,7 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
             step_id="yellowgrid" if este_yellowgrid else "init",
             data_schema=vol.Schema(schema_items),
             errors=erori,
+            description_placeholders=placeholders_licenta,
         )
 
     async def async_step_yellowgrid(

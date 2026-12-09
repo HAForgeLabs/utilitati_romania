@@ -1,4 +1,4 @@
-# YellowGrid – integrare comunitară, versiunea 1.19.3b17 (beta publică)
+# YellowGrid – integrare comunitară, versiunea 1.19.3
 
 ## Configurare
 

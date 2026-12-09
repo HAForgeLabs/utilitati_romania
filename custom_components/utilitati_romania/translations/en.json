@@ -118,7 +118,7 @@
       },
       "credentiale_yellowgrid": {
         "title": "Connect YellowGrid",
-        "description": "Enter a phone number as 07xxxxxxxx. The country code is set automatically. An API key is required only for this testing beta.",
+        "description": "Enter a phone number as 07xxxxxxxx. The country code is set automatically. No manual API key is required.",
         "data": {
           "utilizator": "Phone number (07xxxxxxxx)",
           "parola": "Password",
@@ -157,6 +157,9 @@
       "autentificare_esuata": "Authentication failed.",
       "nu_se_poate_conecta": "Connection is currently unavailable.",
       "licenta_invalida": "The license is not valid for this integration.",
+      "licenta_expirata": "The license has expired. Issued on: {data_creare}. Expired on: {data_expirare}. Enter a valid license.",
+      "licenta_trial_expirata": "The trial period has expired. Issued on: {data_creare}. Expired on: {data_expirare}. Enter a valid license.",
+      "licenta_trial_instalare_expirata": "The trial period associated with this installation identifier has expired. Issued on: {data_creare}. Expired on: {data_expirare}. If you have not used a trial before, contact contact@haforgelabs.ro.",
       "necunoscuta": "Unexpected error.",
       "cod_invalid": "Invalid or expired code.",
       "digi_trimitere_cod_esuata": "The Digi code could not be sent.",
@@ -211,6 +214,9 @@
     },
     "error": {
       "licenta_invalida": "The license is not valid for this integration.",
+      "licenta_expirata": "The license has expired. Issued on: {data_creare}. Expired on: {data_expirare}. Enter a valid license.",
+      "licenta_trial_expirata": "The trial period has expired. Issued on: {data_creare}. Expired on: {data_expirare}. Enter a valid license.",
+      "licenta_trial_instalare_expirata": "The trial period associated with this installation identifier has expired. Issued on: {data_creare}. Expired on: {data_expirare}. If you have not used a trial before, contact contact@haforgelabs.ro.",
       "yellowgrid_numar_invalid": "The phone number must be 07xxxxxxxx (10 digits)."
     }
   }

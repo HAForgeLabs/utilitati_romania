@@ -157,6 +157,9 @@
       "autentificare_esuata": "Autentificarea a eșuat.",
       "nu_se_poate_conecta": "Conectarea nu este disponibilă acum.",
       "licenta_invalida": "Licența nu este validă pentru această integrare.",
+      "licenta_expirata": "Licența a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Introdu o licență validă.",
+      "licenta_trial_expirata": "Perioada TRIAL a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Introdu o licență validă.",
+      "licenta_trial_instalare_expirata": "Perioada TRIAL asociată identificatorului acestei instalări a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Dacă nu ai beneficiat de TRIAL, contactează contact@haforgelabs.ro.",
       "necunoscuta": "Eroare neașteptată.",
       "cod_invalid": "Cod invalid sau expirat.",
       "digi_trimitere_cod_esuata": "Codul Digi nu a putut fi trimis.",
@@ -211,6 +214,9 @@
     },
     "error": {
       "licenta_invalida": "Licența nu este validă pentru această integrare.",
+      "licenta_expirata": "Licența a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Introdu o licență validă.",
+      "licenta_trial_expirata": "Perioada TRIAL a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Introdu o licență validă.",
+      "licenta_trial_instalare_expirata": "Perioada TRIAL asociată identificatorului acestei instalări a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Dacă nu ai beneficiat de TRIAL, contactează contact@haforgelabs.ro.",
       "yellowgrid_numar_invalid": "Numărul trebuie să fie de forma 07xxxxxxxx (10 cifre)."
     }
   }
