@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
@@ -32,6 +33,10 @@ def _store(hass: HomeAssistant) -> Store:
         store = Store(hass, _STORAGE_VERSION, _STORAGE_KEY)
         data[f"{_DATA_KEY}_store"] = store
     return store
+
+
+def _lock(hass: HomeAssistant) -> asyncio.Lock:
+    return _domain_data(hass).setdefault(f"{_DATA_KEY}_lock", asyncio.Lock())
 
 
 def _clean(value: Any) -> str:
@@ -70,27 +75,29 @@ def construieste_cheie_loc_consum(
 
 
 async def async_incarca_locuri_ignorate(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
-    loaded = await _store(hass).async_load()
-    payload = loaded if isinstance(loaded, dict) else {}
-    values = payload.get(_PAYLOAD_KEY, {}) if isinstance(payload, dict) else {}
-    cache = _cache(hass)
-    cache.clear()
+    async with _lock(hass):
+        loaded = await _store(hass).async_load()
+        payload = loaded if isinstance(loaded, dict) else {}
+        values = payload.get(_PAYLOAD_KEY, {}) if isinstance(payload, dict) else {}
+        cache = _cache(hass)
+        cache.clear()
 
-    if isinstance(values, dict):
-        for key, value in values.items():
-            key_text = _clean(key)
-            if not key_text:
-                continue
-            if isinstance(value, dict):
-                cache[key_text] = dict(value)
-            elif value is True:
-                cache[key_text] = {"ignored": True}
+        if isinstance(values, dict):
+            for key, value in values.items():
+                key_text = _clean(key)
+                if not key_text:
+                    continue
+                if isinstance(value, dict):
+                    cache[key_text] = dict(value)
+                elif value is True:
+                    cache[key_text] = {"ignored": True}
 
-    return dict(cache)
+        return dict(cache)
 
 
 async def async_salveaza_locuri_ignorate(hass: HomeAssistant) -> None:
-    await _store(hass).async_save({_PAYLOAD_KEY: dict(sorted(_cache(hass).items()))})
+    async with _lock(hass):
+        await _store(hass).async_save({_PAYLOAD_KEY: dict(sorted(_cache(hass).items()))})
 
 
 def obtine_locuri_ignorate(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
@@ -127,20 +134,22 @@ async def async_seteaza_loc_consum_ignorat(
     if not key:
         return None
 
-    cache = _cache(hass)
-    if ignored:
-        cache[key] = {
-            "ignored": True,
-            "entry_id": _clean(entry_id),
-            "furnizor": _clean(furnizor).lower(),
-            "id_cont": _clean(id_cont),
-            "id_contract": _clean(id_contract),
-            "locatie_cheie": _clean(locatie_cheie),
-            "eticheta": _clean(eticheta),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-    else:
-        cache.pop(key, None)
+    async with _lock(hass):
+        cache = dict(_cache(hass))
+        if ignored:
+            cache[key] = {
+                "ignored": True,
+                "entry_id": _clean(entry_id),
+                "furnizor": _clean(furnizor).lower(),
+                "id_cont": _clean(id_cont),
+                "id_contract": _clean(id_contract),
+                "locatie_cheie": _clean(locatie_cheie),
+                "eticheta": _clean(eticheta),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        else:
+            cache.pop(key, None)
 
-    await async_salveaza_locuri_ignorate(hass)
-    return key
+        await _store(hass).async_save({_PAYLOAD_KEY: dict(sorted(cache.items()))})
+        _domain_data(hass)[_DATA_KEY] = cache
+        return key

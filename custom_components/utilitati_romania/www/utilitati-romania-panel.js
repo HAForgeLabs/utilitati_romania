@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.4";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.5";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {
@@ -15,6 +15,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     this._invoiceGrouping = this._loadInvoiceGroupingPreference() || "location";
     this._invoiceFilter = this._loadInvoiceFilterPreference() || "all";
     this._settingsDrafts = new Map();
+    this._visibilityPending = new Map();
     this._dashboardDrafts = new Map();
     this._licenseDraft = "";
     this._interactiveUntil = 0;
@@ -45,6 +46,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     this._readingCache.clear();
+    this._reconcileVisibility();
     this._ensureDistributionSupplierLinksLoaded();
     this._ensureDashboardPayloadLoaded();
     this._ensureYellowGridLoaded();
@@ -98,7 +100,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     if (Date.now() < this._interactiveUntil) return true;
     const active = this.shadowRoot.activeElement;
     if (!active) return false;
-    return !!active.closest?.("[data-invoice-grouping], [data-invoice-filter], .reading-input, #license-input, [data-mobile-device-select], [data-setting-toggle], [data-location-alias], [data-billing-group], [data-dashboard-pref-text], [data-consumption-visibility], [data-distribution-supplier-link], [data-smart-meter-auto-interval]");
+    return !!active.closest?.("[data-invoice-grouping], [data-invoice-filter], .reading-input, #license-input, [data-mobile-device-select], [data-setting-toggle], [data-location-alias], [data-billing-group], [data-dashboard-pref-text], [data-distribution-supplier-link], [data-smart-meter-auto-interval]");
   }
 
   _holdRenderBriefly(ms = 3500) {
@@ -168,14 +170,29 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   _consumptionPointsState() {
     const preferred = "sensor.administrare_integrare_locuri_consum_utilitati";
     const states = this._hass?.states || {};
-    if (states[preferred]) return states[preferred];
-
-    return Object.values(states).find((state) => {
+    const candidates = Object.values(states).filter((state) => {
       const attrs = state?.attributes || {};
       return state?.entity_id?.startsWith("sensor.")
         && Array.isArray(attrs.locuri_consum)
-        && !Array.isArray(attrs.locatii);
-    }) || null;
+        && Array.isArray(attrs.locuri_consum_ignorate);
+    });
+    candidates.sort((a, b) => {
+      const updated = (Date.parse(b.last_updated || "") || 0) - (Date.parse(a.last_updated || "") || 0);
+      return updated || Number(b.entity_id === preferred) - Number(a.entity_id === preferred);
+    });
+    return candidates[0] || states[preferred] || null;
+  }
+
+  _reconcileVisibility() {
+    const points = this._consumptionPointsState()?.attributes?.locuri_consum;
+    if (!Array.isArray(points)) return;
+    for (const [key, pending] of this._visibilityPending) {
+      if (!pending.saved) continue;
+      const point = points.find(item => item.cheie === key);
+      if ((point && Boolean(point.ignored) === pending.ignored) || (!point && !pending.ignored)) {
+        this._visibilityPending.delete(key);
+      }
+    }
   }
 
   _ensureDashboardPayloadLoaded() {
@@ -197,6 +214,9 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       })
       .finally(() => {
         this._dashboardPayloadLoading = false;
+        const latestId = this._summaryEntityId();
+        const latestRevision = this._hass?.states?.[latestId]?.attributes?.revizie_payload ?? null;
+        if (latestRevision !== revision || latestId !== entityId) this._ensureDashboardPayloadLoaded();
         if (!this._shouldDelayRenderForInteraction()) this._render();
       });
   }
@@ -588,9 +608,12 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       locations: Array.isArray(this._dashboardPayload?.locatii)
         ? this._dashboardPayload.locatii
         : (Array.isArray(state?.attributes?.locatii) ? state.attributes.locatii : []),
-      consumptionPoints: Array.isArray(separateConsumptionPoints)
+      consumptionPoints: (Array.isArray(separateConsumptionPoints)
         ? separateConsumptionPoints
-        : (Array.isArray(legacyConsumptionPoints) ? legacyConsumptionPoints : []),
+        : (Array.isArray(legacyConsumptionPoints) ? legacyConsumptionPoints : [])).map(item => {
+          const pending = this._visibilityPending.get(item.cheie);
+          return pending ? { ...item, ignored: pending.ignored } : item;
+        }),
     };
   }
 
@@ -3723,7 +3746,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
           <details class="consumption-point-key"><summary>Identificator tehnic</summary><code>${this._escape(item.cheie || "-")}</code></details>
         </div>
         <label class="visibility-switch ${ignored ? "off" : "on"}" title="${ignored ? "Reactivează locul de consum" : "Ignoră locul de consum"}">
-          <input type="checkbox" data-consumption-visibility="${safeKey}" data-label="${this._escape(title)}" ${ignored ? "" : "checked"} ${action?.status === "busy" ? "disabled" : ""}>
+          <input type="checkbox" data-consumption-visibility="${safeKey}" data-label="${this._escape(title)}" ${ignored ? "" : "checked"} ${action?.status === "busy" || this._visibilityPending.has(item.cheie) ? "disabled" : ""}>
           <span aria-hidden="true"></span>
           <em>${ignored ? "Ignorat" : "Activ"}</em>
         </label>
@@ -4776,23 +4799,35 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     }
     this.shadowRoot.querySelectorAll("[data-consumption-visibility]").forEach((control) => {
       const applyVisibility = async () => {
-        if (control.disabled) return;
         const key = control.getAttribute("data-consumption-visibility") || "";
+        if (control.disabled || !key || this._visibilityPending.has(key)) return;
         const ignored = control.matches("input[type='checkbox']") ? !control.checked : control.getAttribute("data-ignored") === "true";
         const label = control.getAttribute("data-label") || "locul de consum";
+        const pending = { ignored, saved: false };
+        this._visibilityPending.set(key, pending);
         this._actions.set("settings", { status: "busy", message: ignored ? `Se ignoră ${label}...` : `Se reactivează ${label}...` });
-        this._holdRenderBriefly(1200);
         this._render();
         try {
           await this._hass.callService("utilitati_romania", "set_consumption_point_visibility", { cheie: key, ignored });
-          this._actions.set("settings", { status: "ok", message: ignored ? "Locul de consum a fost ignorat. Va dispărea din dashboard după actualizarea senzorului agregat." : "Locul de consum a fost reactivat." });
+          pending.saved = true;
+          this._reconcileVisibility();
+          this._actions.set("settings", { status: "ok", message: ignored ? "Locul de consum a fost ignorat." : "Locul de consum a fost reactivat." });
+          // Evenimentul de stare HA poate ajunge după confirmarea serviciului.
+          // Păstrăm temporar starea afișată, dar nu mascăm permanent backendul.
+          window.setTimeout(() => {
+            if (this._visibilityPending.get(key) !== pending) return;
+            this._reconcileVisibility();
+            if (this._visibilityPending.get(key) !== pending) return;
+            this._visibilityPending.delete(key);
+            this._actions.set("settings", { status: "error", message: "Setarea a fost salvată, dar sincronizarea interfeței întârzie. Verifică starea locului de consum." });
+            if (this.isConnected) this._render();
+          }, 10000);
+          this._ensureDashboardPayloadLoaded();
         } catch (err) {
+          this._visibilityPending.delete(key);
           this._actions.set("settings", { status: "error", message: err?.message || "Nu am putut salva vizibilitatea locului de consum." });
         }
         this._interactiveUntil = 0;
-    this._distributionChartModes = new Map();
-    this._distributionDetailsState = new Map();
-    this._activeDistributionTooltip = null;
         this._render();
       };
       control.addEventListener(control.matches("input[type='checkbox']") ? "change" : "click", applyVisibility);

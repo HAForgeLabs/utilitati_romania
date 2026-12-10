@@ -74,7 +74,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.4"
+_FRONTEND_VERSION = "1.19.5"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
@@ -951,12 +951,24 @@ def _async_ensure_services(hass: HomeAssistant) -> None:
         if not key:
             raise ValueError("Locul de consum nu a putut fi identificat.")
 
-        await hass.services.async_call(
-            "homeassistant",
-            "update_entity",
-            {"entity_id": ["sensor.administrare_integrare_facturi_utilitati"]},
-            blocking=False,
-        )
+        # Actualizăm doar agregatele locale, nu coordonatorii furnizorilor.
+        admin = _async_get_admin_entry(hass)
+        registry = er.async_get(hass)
+        entity_ids = []
+        for suffix, fallback in (
+            ("locuri_consum_administrare", "sensor.administrare_integrare_locuri_consum_utilitati"),
+            ("facturi_agregate", "sensor.administrare_integrare_facturi_utilitati"),
+        ):
+            entity_id = (
+                registry.async_get_entity_id("sensor", DOMENIU, f"{admin.entry_id}_admin_{suffix}")
+                if admin is not None else None
+            ) or fallback
+            if hass.states.get(entity_id) is not None:
+                entity_ids.append(entity_id)
+        if entity_ids:
+            await hass.services.async_call(
+                "homeassistant", "update_entity", {"entity_id": entity_ids}, blocking=True,
+            )
 
 
     async def _async_handle_set_notification_preferences(call: ServiceCall) -> None:
