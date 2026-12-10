@@ -146,7 +146,7 @@ Dacă integrarea îți este utilă și dorești să susții dezvoltarea și ment
 
 Această integrare reprezintă un proiect unificat și refactorizat pentru Home Assistant, dezvoltat pentru a integra mai mulți furnizori de utilități din România într-o singură integrare coerentă.
 
-Anumite componente, în special logica de comunicare API pentru unii furnizori, sunt derivate sau inspirate din proiecte open-source publicate de Cristian Necrea sub licență MIT:
+Anumite componente, în special logica de comunicare API pentru unii furnizori, sunt derivate sau inspirate din proiecte open-source publicate de Ciprian Nicolae sub licență MIT:
 
 - https://github.com/cnecrea/eonromania
 - https://github.com/cnecrea/hidroelectrica
