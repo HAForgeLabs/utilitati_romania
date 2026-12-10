@@ -12,6 +12,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.instance_id import async_get as async_obtine_id_instanta
+from uuid import UUID
 
 from .const import (
     CONF_CHEIE_LICENTA,
@@ -78,7 +80,7 @@ class RezultatLicenta:
         }
 
 
-def construieste_fingerprint_instanta(hass: HomeAssistant) -> str:
+def construieste_fingerprint_vechi(hass: HomeAssistant) -> str:
     parti = [
         DOMENIU,
         getattr(hass.config, "config_dir", "") or "",
@@ -87,6 +89,13 @@ def construieste_fingerprint_instanta(hass: HomeAssistant) -> str:
         getattr(hass.config, "external_url", "") or "",
     ]
     return hashlib.sha256("|".join(parti).encode("utf-8")).hexdigest()
+
+
+async def async_construieste_fingerprint_instanta(hass: HomeAssistant) -> str:
+    identificator = UUID(str(await async_obtine_id_instanta(hass)))
+    if identificator.int == 0:
+        raise ValueError("Identificator Home Assistant invalid")
+    return hashlib.sha256(f"{DOMENIU}|v2|{identificator.hex}".encode("utf-8")).hexdigest()
 
 
 async def async_obtine_licenta_globala(hass: HomeAssistant) -> dict[str, Any]:
@@ -168,16 +177,30 @@ async def async_valideaza_licenta(
     cheie_licenta: str,
     utilizator: str,
 ) -> RezultatLicenta:
+    try:
+        fingerprint = await async_construieste_fingerprint_instanta(hass)
+    except Exception:
+        _LOGGER.warning("Identificatorul persistent Home Assistant nu este disponibil")
+        return RezultatLicenta(
+            valida=False, status=LICENTA_STATUS_NECUNOSCUT,
+            mesaj="Identificatorul persistent Home Assistant nu este disponibil.",
+            verificata_la=_acum_utc_iso(), eroare_conectare=True,
+        )
+
     sesiune = async_get_clientsession(hass)
     payload = {
         "license_key": normalizeaza_cheia_licenta(cheie_licenta),
-        "fingerprint": construieste_fingerprint_instanta(hass),
+        "fingerprint": fingerprint,
+        "legacy_fingerprint": construieste_fingerprint_vechi(hass),
+        "fingerprint_version": 2,
         "product": DOMENIU,
         "username": utilizator,
     }
 
     try:
-        async with sesiune.post(URL_API_LICENTA, json=payload, timeout=20) as raspuns:
+        async with sesiune.post(f"{URL_API_LICENTA.rstrip('/')}/v2/validate", json=payload, timeout=20) as raspuns:
+            if raspuns.status >= 500 or raspuns.status == 404:
+                raise ValueError("Serverul de licențiere este temporar indisponibil")
             data = await raspuns.json(content_type=None)
 
             return RezultatLicenta(
@@ -219,6 +242,14 @@ def se_poate_folosi_licenta_din_cache(
 ) -> bool:
     if not licenta_este_acceptata(date_licenta):
         return False
+
+    expirare = date_licenta.get("expires_at")
+    if expirare:
+        try:
+            if datetime.now(UTC) >= datetime.fromisoformat(str(expirare).replace("Z", "+00:00")):
+                return False
+        except (ValueError, TypeError):
+            return False
 
     verificata_la = date_licenta.get("checked_at")
     if not verificata_la:
