@@ -151,6 +151,14 @@
           "yellowgrid_telefon": "Phone number (07xxxxxxxx)",
           "parola": "Password"
         }
+      },
+      "ebloc_cod_2fa": {
+        "title": "eBloc verification",
+        "description": "Enter the verification code received by email. If it has expired, select Request a new code.",
+        "data": {
+          "cod_2fa": "Verification code",
+          "ebloc_cod_nou": "Request a new code"
+        }
       }
     },
     "error": {
@@ -178,12 +186,15 @@
       "yellowgrid_conexiune_esuata": "YellowGrid connection failed. See the diagnostic in /config for the stage and HTTP status.",
       "yellowgrid_eroare_neasteptata": "Unexpected YellowGrid error. See the diagnostic report in /config.",
       "eon_date_respinse": "E.ON rejected the login credentials (6101). Check username and password; avoid repeated attempts.",
-      "eon_limita_incercari": "E.ON login attempts limit reached (6068). Wait for the account to be unlocked before trying again."
+      "eon_limita_incercari": "E.ON login attempts limit reached (6068). Wait for the account to be unlocked before trying again.",
+      "ebloc_cod_invalid": "Invalid code or verification expired.",
+      "ebloc_cod_lipsa": "Enter the verification code or request a new one."
     },
     "abort": {
       "already_configured": "This account is already configured.",
       "reauth_successful": "Reauthentication completed successfully.",
-      "aparegio_login_indisponibil": "Automatic authentication for ApaRegio Gorj is currently unavailable. The ApaRegio portal now requires an interactive Cloudflare Turnstile verification, which cannot be completed automatically by the Home Assistant integration. ApaRegio support remains in the integration and can be reactivated when a compatible authentication method becomes available."
+      "aparegio_login_indisponibil": "Automatic authentication for ApaRegio Gorj is currently unavailable. The ApaRegio portal now requires an interactive Cloudflare Turnstile verification, which cannot be completed automatically by the Home Assistant integration. ApaRegio support remains in the integration and can be reactivated when a compatible authentication method becomes available.",
+      "ebloc_cont_diferit": "Use the existing eBloc account."
     }
   },
   "options": {

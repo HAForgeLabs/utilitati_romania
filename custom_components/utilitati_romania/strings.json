@@ -151,6 +151,14 @@
           "yellowgrid_telefon": "Număr de telefon (07xxxxxxxx)",
           "parola": "Parolă"
         }
+      },
+      "ebloc_cod_2fa": {
+        "title": "Verificare eBloc",
+        "description": "Introdu codul de verificare primit prin email. Dacă a expirat, bifează Solicită un cod nou.",
+        "data": {
+          "cod_2fa": "Cod de verificare",
+          "ebloc_cod_nou": "Solicită un cod nou"
+        }
       }
     },
     "error": {
@@ -178,12 +186,15 @@
       "yellowgrid_conexiune_esuata": "YellowGrid nu a putut fi contactat. Etapa și codul HTTP sunt în diagnosticul din /config.",
       "yellowgrid_eroare_neasteptata": "Eroare neașteptată YellowGrid. Vezi jurnalul de diagnostic din /config.",
       "eon_date_respinse": "E.ON a respins datele de autentificare (6101). Verifică utilizatorul și parola, fără încercări repetate.",
-      "eon_limita_incercari": "E.ON a blocat temporar autentificarea după prea multe încercări (6068). Așteaptă deblocarea contului înainte de a reîncerca."
+      "eon_limita_incercari": "E.ON a blocat temporar autentificarea după prea multe încercări (6068). Așteaptă deblocarea contului înainte de a reîncerca.",
+      "ebloc_cod_invalid": "Cod invalid sau verificare expirată.",
+      "ebloc_cod_lipsa": "Introdu codul de verificare sau solicită unul nou."
     },
     "abort": {
       "already_configured": "Acest cont este deja configurat.",
       "reauth_successful": "Reautentificarea a fost finalizată.",
-      "aparegio_login_indisponibil": "Autentificarea automată pentru ApaRegio Gorj este momentan indisponibilă. Portalul solicită acum verificare interactivă Cloudflare Turnstile, care nu poate fi efectuată automat de integrarea Home Assistant. Suportul ApaRegio rămâne în integrare și va putea fi reactivat când există din nou o metodă de autentificare compatibilă."
+      "aparegio_login_indisponibil": "Autentificarea automată pentru ApaRegio Gorj este momentan indisponibilă. Portalul solicită acum verificare interactivă Cloudflare Turnstile, care nu poate fi efectuată automat de integrarea Home Assistant. Suportul ApaRegio rămâne în integrare și va putea fi reactivat când există din nou o metodă de autentificare compatibilă.",
+      "ebloc_cont_diferit": "Folosește contul eBloc existent."
     }
   },
   "options": {

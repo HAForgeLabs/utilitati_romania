@@ -85,6 +85,7 @@ MAXIM_YELLOWGRID_INTERVAL_MINUTES = 60
 
 CONF_DATE_TOKEN_EON = "date_token_eon"
 
+CONF_EBLOC_COOKIES = "ebloc_cookies"
 CONF_DIGI_COOKIES = "digi_cookies"
 CONF_DIGI_2FA_METHOD = "digi_2fa_method"
 CONF_DIGI_2FA_TARGET = "digi_2fa_target"

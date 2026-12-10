@@ -16,6 +16,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
     CONF_DIGI_COOKIES,
+    CONF_EBLOC_COOKIES,
     CONF_FURNIZOR,
     CONF_INTERVAL_ACTUALIZARE,
     CONF_RETELE_INTERVAL_DATE_INSTANTANEE,
@@ -102,11 +103,15 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
         )
 
         clasa_furnizor = obtine_clasa_furnizor(self.cheie_furnizor)
+        optiuni_furnizor = {**intrare.data, **intrare.options}
+        if self.cheie_furnizor == "ebloc":
+            self._ebloc_cookie_persistat = intrare.data.get(CONF_EBLOC_COOKIES, [])
+            optiuni_furnizor[CONF_EBLOC_COOKIES] = self._ebloc_cookie_persistat
         self.client = clasa_furnizor(
             sesiune=self.sesiune,
             utilizator=intrare.options.get(CONF_UTILIZATOR, intrare.data[CONF_UTILIZATOR]),
             parola=intrare.options.get(CONF_PAROLA, intrare.data[CONF_PAROLA]),
-            optiuni={**intrare.data, **intrare.options},
+            optiuni=optiuni_furnizor,
         )
 
         if self.cheie_furnizor == "digi":
@@ -584,13 +589,20 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
 
 
     def _salveaza_token_runtime_furnizor(self, instantaneu: InstantaneuFurnizor) -> None:
-        """Persistă datele de sesiune obținute în timpul actualizării.
-
-        Pentru E.ON, tokenul primit după 2FA trebuie păstrat în config entry ca să
-        poată fi reinjectat după restart. Fără această sincronizare, un token nou
-        obținut în runtime poate rămâne doar în memorie și la următorul restart
-        integrarea ajunge din nou în reautentificare.
-        """
+        """Persistă datele de sesiune validate în timpul actualizării."""
+        if self.cheie_furnizor == "ebloc":
+            cookies = self.client.api.exporta_cookie()
+            cookie_stocat = self.intrare.data.get(CONF_EBLOC_COOKIES, [])
+            # O reautentificare concurentă poate să fi salvat o sesiune nouă.
+            # Coordonatorul vechi nu trebuie să o suprascrie înainte de reload.
+            if cookie_stocat != self._ebloc_cookie_persistat:
+                return
+            if cookies != cookie_stocat:
+                self.hass.config_entries.async_update_entry(
+                    self.intrare, data={**self.intrare.data, CONF_EBLOC_COOKIES: cookies},
+                )
+                self._ebloc_cookie_persistat = cookies
+            return
         if self.cheie_furnizor != "eon":
             return
 

@@ -74,7 +74,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.3"
+_FRONTEND_VERSION = "1.19.4"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
@@ -165,13 +165,19 @@ def _async_schedule_startup_refresh(
     *, snapshot_loaded: bool, furnizor: str,
 ) -> None:
     refreshed = hass.data[DOMENIU].setdefault("_startup_refreshed_entries", set())
-    if entry.entry_id in refreshed:
+    deja_actualizat = entry.entry_id in refreshed
+    if deja_actualizat and furnizor != "ebloc":
         return
     refreshed.add(entry.entry_id)
 
-    sequence = hass.data[DOMENIU].setdefault("_startup_refresh_sequence", 0)
-    hass.data[DOMENIU]["_startup_refresh_sequence"] = sequence + 1
-    delay = sequence * _STARTUP_REFRESH_STAGGER_SECONDS
+    if deja_actualizat:
+        # După reautentificare eBloc, verificăm noua sesiune imediat, chiar
+        # dacă snapshotul persistent există deja în aceeași pornire HA.
+        delay = 0
+    else:
+        sequence = hass.data[DOMENIU].setdefault("_startup_refresh_sequence", 0)
+        hass.data[DOMENIU]["_startup_refresh_sequence"] = sequence + 1
+        delay = sequence * _STARTUP_REFRESH_STAGGER_SECONDS
 
     async def _run_refresh() -> None:
         if delay:
@@ -1507,7 +1513,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # per loc de consum sunt create din topologia instantaneului, deci trebuie
         # să avem date reale înainte de încărcarea platformelor. Restarturile
         # ulterioare rămân rapide deoarece folosesc snapshotul persistent.
-        await coordonator.async_config_entry_first_refresh()
+        try:
+            await coordonator.async_config_entry_first_refresh()
+        except (Exception, asyncio.CancelledError):
+            if furnizor == "ebloc":
+                await coordonator.async_inchide()
+            raise
         if coordonator.data is not None:
             await _async_save_startup_snapshot(hass, entry.entry_id, coordonator.data)
 

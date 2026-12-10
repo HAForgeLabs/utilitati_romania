@@ -34,6 +34,7 @@ from .const import (
     CONF_DIGI_2FA_METHOD,
     CONF_DIGI_2FA_TARGET,
     CONF_DIGI_COOKIES,
+    CONF_EBLOC_COOKIES,
     CONF_DIGI_HISTORY_LIMIT,
     CONF_DIGI_SELECTED_ACCOUNT_ID,
     CONF_DIGI_SELECTED_ACCOUNT_LABEL,
@@ -87,6 +88,13 @@ from .furnizori.digi_api import (
     TwoFactorContext,
 )
 from .furnizori.eon_api import EonApiClient
+from .furnizori.ebloc import (
+    ClientApiEbloc,
+    CodEblocNecesar,
+    EroareAutentificareEbloc,
+    EroareConectareEbloc,
+    EroareRaspunsEbloc,
+)
 from .furnizori.registru import FURNIZORI, obtine_clasa_furnizor
 from .licentiere import (
     async_obtine_licenta_globala,
@@ -182,6 +190,9 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
         self._contracte_apa_brasov: list[OptiuneContractApaBrasov] = []
 
         self._api_digi: DigiApiClient | None = None
+        self._ebloc_date: dict[str, Any] = {}
+        self._ebloc_reauth = False
+        self._ebloc_cookie_provizoriu: list[dict[str, Any]] = []
         self._api_myelectrica: ClientApiMyElectrica | None = None
         self._myelectrica_optiuni: list[dict[str, str]] = []
         self._digi_pending: dict[str, Any] = {}
@@ -295,6 +306,9 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                 )
                 if self._furnizor == "eon":
                     return await self._proceseaza_flux_eon(user_input, erori)
+
+                if self._furnizor == "ebloc":
+                    return await self._porneste_ebloc(user_input, reauth=False)
 
                 if self._furnizor == "digi":
                     return await self._proceseaza_flux_digi(user_input, erori)
@@ -903,6 +917,105 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
 
         return self._afiseaza_formular_cod_2fa_eon(erori)
 
+    async def _porneste_ebloc(
+        self, user_input: dict[str, Any], *, reauth: bool,
+    ) -> ConfigFlowResult:
+        self._ebloc_date = dict(user_input)
+        self._ebloc_reauth = reauth
+        self._ebloc_cookie_provizoriu = []
+        if reauth:
+            intrare = self._get_reauth_entry()
+            utilizator_existent = intrare.options.get(CONF_UTILIZATOR, intrare.data[CONF_UTILIZATOR])
+            if str(user_input[CONF_UTILIZATOR]).strip().lower() != str(utilizator_existent).strip().lower():
+                return self.async_abort(reason="ebloc_cont_diferit")
+            # Dacă actualizarea tocmai a cerut 2FA, folosim același context,
+            # fără a genera inutil încă un email cu un cod nou.
+            runtime = self.hass.data.get(DOMENIU, {}).get(intrare.entry_id)
+            api = getattr(getattr(runtime, "client", None), "api", None)
+            if isinstance(api, ClientApiEbloc):
+                verificare = api.exporta_verificare(user_input[CONF_UTILIZATOR], user_input[CONF_PAROLA])
+                if verificare is not None:
+                    self._ebloc_cookie_provizoriu = verificare
+                    return self._formular_ebloc({})
+        return await self._continua_ebloc()
+
+    async def _continua_ebloc(self, cod: str | None = None) -> ConfigFlowResult:
+        api = ClientApiEbloc(
+            async_get_clientsession(self.hass),
+            self._ebloc_date[CONF_UTILIZATOR],
+            self._ebloc_date[CONF_PAROLA],
+        )
+        erori: dict[str, str] = {}
+        try:
+            if cod is None:
+                await api.async_login()
+            else:
+                api.importa_cookie(self._ebloc_cookie_provizoriu, provizoriu=True)
+                await api.async_valideaza_cod(cod)
+            await api.async_descopera_conturi()
+            cookies = api.exporta_cookie()
+        except CodEblocNecesar:
+            self._ebloc_cookie_provizoriu = api.exporta_cookie(provizoriu=True)
+            return self._formular_ebloc({"base": "ebloc_cod_invalid"} if cod is not None else {})
+        except EroareAutentificareEbloc:
+            erori["base"] = "ebloc_cod_invalid" if cod is not None else "autentificare_esuata"
+        except EroareConectareEbloc:
+            erori["base"] = "nu_se_poate_conecta"
+        except EroareRaspunsEbloc:
+            erori["base"] = "necunoscuta"
+        finally:
+            await api.close()
+        if erori:
+            if cod is not None:
+                return self._formular_ebloc(erori)
+            if self._ebloc_reauth:
+                return await self.async_step_confirmare_reautentificare(erori_externe=erori)
+            return await self.async_step_credentiale_furnizor(erori_externe=erori)
+        self._ebloc_cookie_provizoriu = []
+        date = {**self._ebloc_date, CONF_EBLOC_COOKIES: cookies}
+        if self._ebloc_reauth:
+            intrare = self._get_reauth_entry()
+            # Opțiunile au prioritate față de data în coordonator. Dacă există
+            # credențiale salvate acolo, le sincronizăm cu autentificarea validă.
+            optiuni = dict(intrare.options)
+            for cheie in (CONF_UTILIZATOR, CONF_PAROLA):
+                if cheie in optiuni:
+                    optiuni[cheie] = date[cheie]
+            if optiuni != dict(intrare.options):
+                self.hass.config_entries.async_update_entry(intrare, options=optiuni)
+            return self.async_update_reload_and_abort(intrare, data_updates=date)
+        await self.async_set_unique_id(f"ebloc::{date[CONF_UTILIZATOR].lower()}")
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(
+            title=obtine_clasa_furnizor("ebloc").nume_prietenos,
+            data={CONF_FURNIZOR: "ebloc", CONF_CHEIE_LICENTA: self._cheie_licenta, **date},
+        )
+
+    def _formular_ebloc(self, erori: dict[str, str]) -> ConfigFlowResult:
+        return self.async_show_form(
+            step_id="ebloc_cod_2fa",
+            errors=erori,
+            data_schema=vol.Schema({
+                vol.Optional("cod_2fa", default=""): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT),
+                ),
+                vol.Optional("ebloc_cod_nou", default=False): bool,
+            }),
+        )
+
+    async def async_step_ebloc_cod_2fa(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        if user_input is None:
+            return self._formular_ebloc({})
+        if user_input.get("ebloc_cod_nou"):
+            self._ebloc_cookie_provizoriu = []
+            return await self._continua_ebloc()
+        cod = str(user_input.get("cod_2fa") or "").strip()
+        if not cod:
+            return self._formular_ebloc({"base": "ebloc_cod_lipsa"})
+        return await self._continua_ebloc(cod)
+
     async def _proceseaza_flux_digi(
         self,
         user_input: dict[str, Any],
@@ -1230,11 +1343,12 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
         return entries[0]
 
     async def async_step_confirmare_reautentificare(
-        self, user_input: dict[str, Any] | None = None
+        self, user_input: dict[str, Any] | None = None,
+        *, erori_externe: dict[str, str] | None = None,
     ) -> ConfigFlowResult:
         intrare = self._get_reauth_entry()
         clasa_furnizor = obtine_clasa_furnizor(self._furnizor)
-        erori: dict[str, str] = {}
+        erori: dict[str, str] = dict(erori_externe or {})
 
         if self._furnizor == FURNIZOR_YELLOWGRID and user_input is not None:
             normalizate = _date_normalizate_yellowgrid(user_input)
@@ -1277,6 +1391,9 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                 if self._api_eon and self._api_eon.mfa_required:
                     return await self.async_step_eon_cod_email_reauth()
                 erori["base"] = self._eroare_autentificare_eon(self._api_eon)
+
+            elif self._furnizor == "ebloc":
+                return await self._porneste_ebloc(user_input, reauth=True)
 
             elif self._furnizor == "digi":
                 self._api_digi = DigiApiClient(async_get_clientsession(self.hass))
@@ -1381,10 +1498,22 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                     if sesiune_dedicata:
                         _elibereaza_sesiune_dedicata(sesiune)
 
+        utilizator_implicit = intrare.data.get(CONF_UTILIZATOR, "")
+        if self._furnizor == "ebloc":
+            utilizator_implicit = intrare.options.get(CONF_UTILIZATOR, utilizator_implicit)
         schema_items_reauth: dict[Any, Any] = {
-            vol.Required(CONF_UTILIZATOR, default=intrare.data.get(CONF_UTILIZATOR, "")): str,
+            vol.Required(CONF_UTILIZATOR, default=utilizator_implicit): str,
             vol.Required(CONF_PAROLA): str,
         }
+        if self._furnizor == "ebloc":
+            schema_items_reauth = {
+                vol.Required(CONF_UTILIZATOR, default=utilizator_implicit): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT),
+                ),
+                vol.Required(CONF_PAROLA): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD),
+                ),
+            }
         if self._furnizor == FURNIZOR_YELLOWGRID:
             schema_items_reauth = {
                 vol.Required(CONF_YELLOWGRID_TELEFON, default=intrare.data.get(CONF_UTILIZATOR, "")):

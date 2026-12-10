@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.3";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.4";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {

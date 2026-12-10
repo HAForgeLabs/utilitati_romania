@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant
 from .const import (
     CONF_CHEIE_LICENTA,
     CONF_DIGI_COOKIES,
+    CONF_EBLOC_COOKIES,
     CONF_PAROLA,
     DATE_VERIFICARE_LICENTA,
     DOMENIU,
@@ -33,7 +34,7 @@ def _mascheaza_cookies(cookies: list[dict[str, Any]] | None) -> list[dict[str, A
 
 CAMPURI_SENSIBILE = {
     "access_token", "refresh_token", "id_token", "web_token", "token", "authorization",
-    "password", "parola", "secret", "cookie", "cookies",
+    "password", "parola", "secret", "cookie", "cookies", "ebloc_cookies",
     "email", "phone", "phonenumber", "firstname", "lastname", "fiscalnumber", "personalid", "enelid", "crosuser",
     "yellowgrid_api_key", "x-apikey", "customeruuid", "deviceid",
 }
@@ -154,6 +155,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             container[CONF_PAROLA] = "***"
         if CONF_CHEIE_LICENTA in container:
             container[CONF_CHEIE_LICENTA] = mascheaza_cheia_licenta(container[CONF_CHEIE_LICENTA])
+        if CONF_EBLOC_COOKIES in container:
+            container[CONF_EBLOC_COOKIES] = "***"
         if CONF_DIGI_COOKIES in container:
             container[CONF_DIGI_COOKIES] = _mascheaza_cookies(container[CONF_DIGI_COOKIES])
         if DATE_VERIFICARE_LICENTA in container and isinstance(container[DATE_VERIFICARE_LICENTA], dict):

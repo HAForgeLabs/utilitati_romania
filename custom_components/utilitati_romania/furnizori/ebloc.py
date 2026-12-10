@@ -1,16 +1,22 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import asyncio
-from datetime import date, datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from email.utils import formatdate, parsedate_to_datetime
+from html.parser import HTMLParser
+from http.cookies import CookieError, SimpleCookie
 import logging
 import re
 import time
 from typing import Any
+from urllib.parse import urljoin
 
 import aiohttp
 from aiohttp import ClientSession, ClientTimeout
+from yarl import URL
 
+from ..const import CONF_EBLOC_COOKIES
 from ..exceptions import EroareAutentificare, EroareConectare, EroareParsare
 from ..modele import ConsumUtilitate, ContUtilitate, FacturaUtilitate, InstantaneuFurnizor
 from .baza import ClientFurnizor
@@ -31,20 +37,25 @@ ANTETE_WEB_EBLOC = {
 }
 
 
+class _FormulareEbloc(HTMLParser):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.nume: set[str] = set()
+        self.feed(text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "input":
+            self.nume.add(str(dict(attrs).get("name") or "").lower())
+
+
 def _este_raspuns_neautentificat(text: str) -> bool:
-    continut = str(text or "").strip().lower()
-    if not continut:
-        return False
-
-    if continut in {"nologin", "not_logged", "notlogged", "unauthorized"}:
+    continut = str(text or "").strip()
+    if continut.lower() in {"nologin", "not_logged", "notlogged", "unauthorized"}:
         return True
-
-    # e-bloc poate redirecționa silențios la formularul de login și răspunde 200.
-    return (
-        "puser" in continut
-        and "ppass" in continut
-        and ("profil=0" in continut or "index.php?profil=0" in continut)
-    )
+    if "<input" not in continut.lower():
+        return False
+    nume = _FormulareEbloc(continut).nume
+    return "pcod2fa" in nume or {"puser", "ppass"} <= nume
 
 
 class EroareApiEbloc(Exception):
@@ -53,6 +64,10 @@ class EroareApiEbloc(Exception):
 
 class EroareAutentificareEbloc(EroareApiEbloc):
     pass
+
+
+class CodEblocNecesar(EroareAutentificareEbloc):
+    """Portalul solicită un cod de verificare."""
 
 
 class EroareConectareEbloc(EroareApiEbloc):
@@ -128,8 +143,10 @@ class ClientApiEbloc:
         self._drepturi: dict[str, bool] = {}
         self._luna_curenta: str | None = None
         self._date_info: dict[str, Any] = {}
+        self._cod_necesar = False
+        self._blocare_login = asyncio.Lock()
 
-    def _reseteaza_sesiunea_portal(self) -> None:
+    def _reseteaza_sesiunea_portal(self, *, sterge_cookie: bool = True) -> None:
         self._id_sesiune = None
         self._id_utilizator = None
         self._asociatii = []
@@ -137,47 +154,184 @@ class ClientApiEbloc:
         self._drepturi = {}
         self._luna_curenta = None
         self._date_info = {}
-        self._sesiune.cookie_jar.clear()
+        self._cod_necesar = False
+        if sterge_cookie:
+            self._sesiune.cookie_jar.clear()
 
-    async def _reautentifica_portal(self) -> None:
-        self._reseteaza_sesiunea_portal()
+    async def _reautentifica_portal(self, *, sterge_cookie: bool = True) -> None:
+        self._reseteaza_sesiunea_portal(sterge_cookie=sterge_cookie)
         await self.async_login()
         await self.async_descopera_conturi()
 
     async def close(self) -> None:
-        await self.async_inchide_sesiunea_curenta()
+        # Închiderea clientului HTTP nu trebuie să revoce sesiunea portalului.
         if not self._sesiune.closed:
             await self._sesiune.close()
 
-    async def async_login(self) -> SesiuneEbloc:
-        try:
-            async with self._sesiune.post(
-                f"{URL_EBLOC}/index.php?profil=0",
-                data={"pUser": self._utilizator, "pPass": self._parola},
-                headers={
-                    "User-Agent": ANTETE_WEB_EBLOC["User-Agent"],
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Origin": URL_EBLOC,
-                    "Referer": f"{URL_EBLOC}/",
-                },
-                timeout=TIMEOUT_EBLOC,
-                allow_redirects=True,
-            ) as raspuns:
-                text = await raspuns.text()
-                if raspuns.status in (401, 403):
-                    raise EroareAutentificareEbloc("Autentificare e-bloc.ro respinsă")
-                if raspuns.status >= 400:
-                    raise EroareConectareEbloc(f"HTTP {raspuns.status} la autentificarea e-bloc.ro")
-                if "pUser" in text and "pPass" in text and "iesire" not in text.lower() and "logout" not in text.lower():
-                    raise EroareAutentificareEbloc("Datele de autentificare e-bloc.ro par să fie invalide")
-        except EroareApiEbloc:
-            raise
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise EroareConectareEbloc(f"Eroare de conectare la e-bloc.ro: {err}") from err
+    def exporta_cookie(self, *, provizoriu: bool = False) -> list[dict[str, Any]]:
+        """Exportă numai cookie-ul autentificat, sau contextul temporar 2FA."""
+        rezultat: list[dict[str, Any]] = []
+        jar = self._sesiune.cookie_jar
+        for cookie in jar:
+            domeniu = cookie["domain"]
+            cale = cookie["path"] or "/"
+            if domeniu not in {"www.e-bloc.ro", "e-bloc.ro"}:
+                continue
+            if not provizoriu and (
+                cookie.key != "__Host-EBLOC" or domeniu != "www.e-bloc.ro"
+                or cale != "/" or not cookie["secure"]
+            ):
+                continue
+            # aiohttp nu expune expirarea absolută calculată din Max-Age prin
+            # iteratorul public. Citim opțional valoarea sa, fără a reînnoi
+            # artificial termenul la restaurare. Fallback: atributul Expires.
+            expirari = getattr(jar, "_expirations", {})
+            expirare = expirari.get((domeniu, cale, cookie.key))
+            if expirare is None:
+                expirare = expirari.get((domeniu, cale.rstrip("/"), cookie.key))
+            rezultat.append({
+                "key": cookie.key,
+                "value": cookie.value,
+                "path": cale,
+                "expires": formatdate(expirare, usegmt=True) if expirare is not None else cookie["expires"],
+                "owner": self._utilizator.strip().lower(),
+            })
+        return rezultat
 
+    def importa_cookie(self, date: list[dict[str, Any]] | None, *, provizoriu: bool = False) -> None:
+        if not isinstance(date, list):
+            return
+        for item in date:
+            if not isinstance(item, dict):
+                continue
+            nume = item.get("key")
+            if not isinstance(nume, str) or (nume != "__Host-EBLOC" and not provizoriu):
+                continue
+            if item.get("owner") != self._utilizator.strip().lower():
+                continue
+            if not isinstance(item.get("value"), str):
+                continue
+            cale = item.get("path") or "/"
+            if not isinstance(cale, str) or not cale.startswith("/"):
+                continue
+            if nume == "__Host-EBLOC" and cale != "/":
+                continue
+            try:
+                cookie = SimpleCookie()
+                cookie[nume] = item["value"]
+                cookie[nume]["path"] = cale
+                cookie[nume]["secure"] = True
+                if item.get("expires"):
+                    expirare = parsedate_to_datetime(item["expires"])
+                    if expirare.tzinfo is None:
+                        expirare = expirare.replace(tzinfo=timezone.utc)
+                    if expirare.timestamp() <= time.time():
+                        continue
+                    cookie[nume]["expires"] = item["expires"]
+                # Nu extindem domeniul cookie-ului către alte gazde.
+                self._sesiune.cookie_jar.update_cookies(cookie, URL(URL_EBLOC + "/"))
+            except (CookieError, TypeError, ValueError, OverflowError, OSError):
+                continue
+
+    def exporta_verificare(self, utilizator: str, parola: str) -> list[dict[str, Any]] | None:
+        """Reutilizează verificarea pornită de coordonator pentru același cont."""
+        if (
+            not self._cod_necesar
+            or utilizator.strip().lower() != self._utilizator.strip().lower()
+            or parola != self._parola
+        ):
+            return None
+        return self.exporta_cookie(provizoriu=True) or None
+
+    async def _pagina_autentificare(
+        self, metoda: str = "GET", *, date: dict[str, str] | None = None,
+        pagina: str = "index.php?",
+    ) -> str:
+        try:
+            url = f"{URL_EBLOC}/{pagina}"
+            for _ in range(9):
+                async with self._sesiune.request(
+                    metoda, url, data=date,
+                    headers={
+                        **ANTETE_WEB_EBLOC,
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Origin": URL_EBLOC,
+                        "Referer": f"{URL_EBLOC}/index.php",
+                    },
+                    timeout=TIMEOUT_EBLOC, allow_redirects=False,
+                ) as raspuns:
+                    if raspuns.status in (301, 302, 303, 307, 308):
+                        locatie = raspuns.headers.get("Location")
+                        if not locatie:
+                            raise EroareRaspunsEbloc("Redirecționare fără destinație")
+                        tinta = URL(urljoin(url, locatie))
+                        if not tinta.is_absolute() or tinta.origin() != URL(URL_EBLOC).origin():
+                            raise EroareRaspunsEbloc("Redirecționare externă neașteptată")
+                        if metoda != "GET" and raspuns.status in (307, 308):
+                            raise EroareRaspunsEbloc("Redirecționare POST neașteptată")
+                        url, metoda, date = str(tinta), "GET", None
+                        continue
+                    if raspuns.status in (401, 403):
+                        raise EroareAutentificareEbloc("Autentificare e-bloc.ro respinsă")
+                    if raspuns.status >= 400:
+                        raise EroareConectareEbloc(f"HTTP {raspuns.status} la autentificarea e-bloc.ro")
+                    return await raspuns.text()
+            raise EroareRaspunsEbloc("Prea multe redirecționări e-bloc.ro")
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise EroareConectareEbloc("Conectarea la e-bloc.ro a eșuat") from err
+
+    def _verifica_formulare_autentificare(self, text: str) -> None:
+        nume = _FormulareEbloc(text).nume
+        if "pcod2fa" in nume:
+            self._cod_necesar = True
+            raise CodEblocNecesar("e-bloc.ro solicită codul de verificare prin email")
+        if _este_raspuns_neautentificat(text):
+            raise EroareAutentificareEbloc("Autentificare e-bloc.ro respinsă")
+
+    def _confirma_autentificare(self, text: str) -> SesiuneEbloc:
+        self._verifica_formulare_autentificare(text)
+        if not _extrage_conturi_din_pagina_web(text)[0] and not re.search(
+            r"index\.php\?page=5(?:[&\"']|$)", text
+        ):
+            raise EroareRaspunsEbloc("Portalul nu a confirmat autentificarea")
+        self._cod_necesar = False
         self._id_sesiune = "web"
         self._id_utilizator = self._utilizator.lower()
-        return SesiuneEbloc(id_sesiune="web", id_utilizator=self._id_utilizator)
+        return SesiuneEbloc("web", self._id_utilizator)
+
+    async def _finalizeaza_autentificare(self, text: str) -> SesiuneEbloc:
+        # Un HTTP 200 nu înseamnă neapărat login reușit. Validăm și pagina
+        # contului, conform fluxului confirmat în testele locale cu portalul.
+        self._verifica_formulare_autentificare(text)
+        return self._confirma_autentificare(
+            await self._pagina_autentificare(pagina="index.php?page=19")
+        )
+
+    async def async_login(self) -> SesiuneEbloc:
+        async with self._blocare_login:
+            if self._id_sesiune:
+                return SesiuneEbloc("web", self._utilizator.lower())
+            if self._cod_necesar:
+                raise CodEblocNecesar("e-bloc.ro solicită codul de verificare prin email")
+            if self.exporta_cookie():
+                try:
+                    text = await self._pagina_autentificare(pagina="index.php?page=19")
+                except EroareAutentificareEbloc:
+                    pass
+                else:
+                    if not _este_raspuns_neautentificat(text):
+                        return self._confirma_autentificare(text)
+                self._sesiune.cookie_jar.clear()
+            await self._pagina_autentificare()
+            text = await self._pagina_autentificare(
+                "POST", date={"pUser": self._utilizator, "pPass": self._parola}
+            )
+            return await self._finalizeaza_autentificare(text)
+
+    async def async_valideaza_cod(self, cod: str) -> SesiuneEbloc:
+        async with self._blocare_login:
+            text = await self._pagina_autentificare("POST", date={"pCod2FA": cod.strip()})
+            return await self._finalizeaza_autentificare(text)
 
     async def _asigura_sesiune(self) -> None:
         if not self._id_sesiune:
@@ -366,13 +520,15 @@ class ClientApiEbloc:
                 if incercare == 0:
                     _LOGGER.warning(
                         "Date e-bloc.ro suspect de goale pentru %s apartament(e). "
-                        "Se reface sesiunea și se repetă actualizarea o singură dată.",
+                        "Se reverifică sesiunea și se repetă actualizarea o singură dată.",
                         len(lipsa),
                     )
-                    await self._reautentifica_portal()
+                    await self._reautentifica_portal(sterge_cookie=False)
                     continue
                 break
 
+            except CodEblocNecesar:
+                raise
             except EroareAutentificareEbloc as err:
                 ultima_eroare = err
                 if incercare == 0:
@@ -707,6 +863,7 @@ class ClientFurnizorEbloc(ClientFurnizor):
     def __init__(self, *, sesiune: ClientSession, utilizator: str, parola: str, optiuni: dict) -> None:
         super().__init__(sesiune=sesiune, utilizator=utilizator, parola=parola, optiuni=optiuni)
         self.api = ClientApiEbloc(sesiune, utilizator, parola)
+        self.api.importa_cookie(optiuni.get(CONF_EBLOC_COOKIES, []))
 
     async def async_inchide(self) -> None:
         await self.api.close()
