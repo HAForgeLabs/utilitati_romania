@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.5";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.6b1";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {
@@ -41,6 +41,10 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     this._yellowGridScrollListeners = null;
     this._yellowGridRenderedMarkup = null;
     this._lastRenderedTab = null;
+    this._distributionRenderedMarkup = null;
+    this._distributionScrollUntil = 0;
+    this._distributionScrollTimer = null;
+    this._distributionScrollListeners = null;
   }
 
   set hass(hass) {
@@ -80,6 +84,45 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     this._yellowGridScrollTimer = null;
     this._yellowGridScrollPointer = null;
     this._yellowGridScrollUntil = 0;
+    this._stopDistributionScrollTracking();
+  }
+
+  _stopDistributionScrollTracking() {
+    this._distributionScrollListeners?.abort();
+    this._distributionScrollListeners = null;
+    clearTimeout(this._distributionScrollTimer);
+    this._distributionScrollTimer = null;
+    this._distributionScrollUntil = 0;
+  }
+
+  _trackDistributionScroll() {
+    if (this._distributionScrollListeners || !this.isConnected) return;
+    this._distributionScrollListeners = new AbortController();
+    const options = { passive: true, signal: this._distributionScrollListeners.signal };
+    const mark = () => {
+      if (this._activeTab === "distribution") this._distributionScrollUntil = Date.now() + 250;
+    };
+    // Listen directly on HA's scroll containers, including across shadow boundaries.
+    for (let node = this; node; node = node.parentElement || node.getRootNode()?.host || null) {
+      node.addEventListener("scroll", mark, options);
+    }
+    document.addEventListener("scroll", mark, options);
+    this.addEventListener("wheel", mark, options);
+    this.addEventListener("touchmove", mark, options);
+    this.shadowRoot.addEventListener("scroll", mark, { ...options, capture: true });
+  }
+
+  _delayDistributionRender() {
+    if (this._activeTab !== "distribution" || this._lastRenderedTab !== "distribution") return false;
+    const remaining = this._distributionScrollUntil - Date.now();
+    if (remaining <= 0) return false;
+    if (this._distributionScrollTimer === null) {
+      this._distributionScrollTimer = setTimeout(() => {
+        this._distributionScrollTimer = null;
+        if (this.isConnected && this._activeTab === "distribution") this._render();
+      }, Math.max(20, remaining));
+    }
+    return true;
   }
 
   _delayYellowGridRender() {
@@ -3934,7 +3977,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     return `
       :host { display:block; min-height:100vh; background:radial-gradient(circle at -70px -90px,#07111f 0,#10223d 250px,transparent 252px),radial-gradient(circle at 100% 0,rgba(78,161,255,.15),transparent 420px),linear-gradient(180deg,#eef4fb 0%,#f7f9fc 42%,#eef3f8 100%); color:#142033; font-family:var(--paper-font-body1_-_font-family, Roboto, Arial, sans-serif); }
       * { box-sizing:border-box; }
-      :host([data-yg-active]) { overflow-anchor:none; }
+      :host([data-yg-active]), :host([data-distribution-active]) { overflow-anchor:none; }
+      :host([data-distribution-active]) .wrap { overflow-anchor:none; }
       .wrap { max-width:1280px; margin:0 auto; padding:28px clamp(16px,4vw,42px) 48px; }
       .distribution-grid { display:grid; gap:18px; }
       .yg-live-flow-wrap { margin:4px 0 18px; border-radius:22px; padding:18px 18px 12px; background:color-mix(in srgb,var(--card-background-color) 84%,#103c53); border:1px solid color-mix(in srgb,var(--divider-color) 76%,#3690aa); overflow:hidden; }
@@ -5177,7 +5221,10 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   }
 
   _render() {
-    if (!this.shadowRoot || this._delayYellowGridRender()) return;
+    if (!this.shadowRoot || this._delayYellowGridRender() || this._delayDistributionRender()) return;
+    clearTimeout(this._distributionScrollTimer);
+    this._distributionScrollTimer = null;
+    if (this._activeTab !== "distribution") this._stopDistributionScrollTracking();
     clearTimeout(this._yellowGridScrollTimer);
     this._yellowGridScrollTimer = null;
     const distributionScroll = new Map();
@@ -5195,8 +5242,15 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       const key = element.getAttribute('data-distribution-scroll-key');
       if (key) distributionScroll.set(key, element.scrollLeft);
     });
+    if (this._lastRenderedTab === "distribution") {
+      this.shadowRoot.querySelectorAll('[data-distribution-details-key]').forEach(element => {
+        const key = element.getAttribute('data-distribution-details-key');
+        if (key) this._distributionDetailsState.set(key, element.open);
+      });
+    }
     if (!this._hass) {
       this._yellowGridRenderedMarkup = null;
+      this._distributionRenderedMarkup = null;
       this._lastRenderedTab = null;
       this.shadowRoot.innerHTML = `<style>${this._styles()}</style><div class="wrap"><section class="panel-card"><div class="empty">Se încarcă datele...</div></section></div>`;
       return;
@@ -5212,13 +5266,19 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       </div>
     `;
     const isYellowGrid = this._activeTab === "yellowgrid";
-    const preservePage = isYellowGrid && this._lastRenderedTab === "yellowgrid";
+    const isDistribution = this._activeTab === "distribution";
+    const preserveDistribution = isDistribution && this._lastRenderedTab === "distribution";
+    const preservePage = (isYellowGrid && this._lastRenderedTab === "yellowgrid") || preserveDistribution;
     this.toggleAttribute("data-yg-active", isYellowGrid);
     // Avoid replacing identical markup on unrelated HA state updates.
-    if (preservePage && markup === this._yellowGridRenderedMarkup) return;
+    this.toggleAttribute("data-distribution-active", isDistribution);
+    if (isDistribution) this._trackDistributionScroll();
+    if (preservePage && markup === (isDistribution ? this._distributionRenderedMarkup : this._yellowGridRenderedMarkup)) return;
     const pageScroll = preservePage ? this._captureYellowGridPageScroll() : [];
+    if (isDistribution) this._activeDistributionTooltip = null;
     this.shadowRoot.innerHTML = markup;
     this._yellowGridRenderedMarkup = isYellowGrid ? markup : null;
+    this._distributionRenderedMarkup = isDistribution ? markup : null;
     this._lastRenderedTab = this._activeTab;
     this.shadowRoot.querySelectorAll('[data-yg-price-scroll]').forEach(el => {
       const pos = priceScroll.get(el.getAttribute('data-yg-price-scroll'));
@@ -5232,7 +5292,9 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     this._bindEvents();
     // Restore the outer containers after the inner tables, without scrolling them into view.
     for (const [element, top, left] of pageScroll) {
-      if (element.isConnected) element.scrollTo({top, left, behavior: "instant"});
+      if (element.isConnected && (!isDistribution || element.scrollTop !== top || element.scrollLeft !== left)) {
+        element.scrollTo({top, left, behavior: "instant"});
+      }
     }
   }
 
