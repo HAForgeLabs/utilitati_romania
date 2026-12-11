@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.6";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.7";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {
@@ -11,10 +11,17 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     this._expandedInvoices = new Set();
     this._readingCache = new Map();
     this._actions = new Map();
+    this._boundTabButtons = new WeakSet();
     this._readingDrafts = new Map();
     this._invoiceGrouping = this._loadInvoiceGroupingPreference() || "location";
     this._invoiceFilter = this._loadInvoiceFilterPreference() || "all";
     this._settingsDrafts = new Map();
+    this._aliasesRemote = null;
+    this._aliasesLoading = false;
+    this._aliasesSaving = false;
+    this._aliasesTimer = null;
+    this._aliasesError = false;
+    this._aliasesRenderPending = false;
     this._visibilityPending = new Map();
     this._dashboardDrafts = new Map();
     this._licenseDraft = "";
@@ -52,6 +59,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     this._readingCache.clear();
     this._reconcileVisibility();
     this._ensureDistributionSupplierLinksLoaded();
+    if (this._aliasesRemote === null && !this._aliasesError) this._loadLocationAliases();
     this._ensureDashboardPayloadLoaded();
     this._ensureYellowGridLoaded();
     if (this._shouldDelayRenderForInteraction()) return;
@@ -64,6 +72,9 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   }
 
   connectedCallback() {
+    clearInterval(this._aliasesTimer);
+    this._loadLocationAliases();
+    this._aliasesTimer = setInterval(() => this._loadLocationAliases(), 10000);
     this._yellowGridScrollListeners?.abort();
     this._yellowGridScrollListeners = new AbortController();
     const release = event => {
@@ -79,6 +90,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    clearInterval(this._aliasesTimer);
+    this._aliasesTimer = null;
     this._yellowGridScrollListeners?.abort();
     clearTimeout(this._yellowGridScrollTimer);
     this._yellowGridScrollTimer = null;
@@ -887,7 +900,39 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   }
 
   _locationAliases() {
-    return this._loadJsonPreference("location_aliases", {});
+    return this._aliasesRemote ?? Object.assign(Object.create(null), this._legacyLocationAliases());
+  }
+
+  _legacyLocationAliases() {
+    const value = this._loadJsonPreference("location_aliases", {});
+    return Object.fromEntries(Object.entries(value && typeof value === "object" && !Array.isArray(value) ? value : {})
+      .filter(([key, alias]) => key.length > 0 && key.length <= 2048 && typeof alias === "string" && alias.length <= 1024 && alias.trim()));
+  }
+
+  async _loadLocationAliases() {
+    if (!this._hass?.callWS || this._aliasesLoading || this._aliasesSaving) return;
+    this._aliasesLoading = true;
+    const previous = this._aliasesRemote;
+    const previousError = this._aliasesError;
+    try {
+      const legacy = this._legacyLocationAliases();
+      const migrate = this._hass.user?.is_admin && Object.keys(legacy).length > 0;
+      const response = await this._hass.callWS({ type: "utilitati_romania/location_aliases", ...(migrate ? { changes: legacy, migrate: true } : {}) });
+      this._aliasesRemote = Object.assign(Object.create(null), response.aliases);
+      this._aliasesError = false;
+      if (migrate) {
+        try { window.localStorage?.removeItem(this._storageKey("location_aliases")); } catch (_err) {}
+      }
+    } catch (_err) {
+      this._aliasesError = true;
+    } finally {
+      this._aliasesLoading = false;
+      if (previousError !== this._aliasesError || JSON.stringify(previous) !== JSON.stringify(this._aliasesRemote)) this._aliasesRenderPending = true;
+      if (this.isConnected && this._aliasesRenderPending && !this._shouldDelayRenderForInteraction()) {
+        this._aliasesRenderPending = false;
+        this._render();
+      }
+    }
   }
 
   _locationKey(location) {
@@ -3757,6 +3802,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     const dashboardPrefs = this._dashboardPreferences();
     const aliases = this._locationAliases();
     const action = this._actions.get("settings");
+    const saveFeedback = (section) => action?.section === section && action.message
+      ? `<div class="action-message settings-save-feedback ${action.status === "error" ? "error" : action.status === "busy" ? "pending" : "ok"}" role="${action.status === "error" ? "alert" : "status"}">${this._escape(action.message)}</div>` : "";
     const distributionLocations = this._distributionLocations();
     const distributionSupplierOptions = this._distributionSupplierOptions(summary);
     const distributionSupplierLinks = this._distributionSupplierLinks();
@@ -3805,7 +3852,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     return `
       <section class="panel-card">
         <div class="card-head"><div><span class="eyebrow">administrare</span><h2>Setări rapide</h2></div></div>
-        <div class="support-note"><ha-icon icon="mdi:information-outline"></ha-icon><span>Preferintele de afisare si denumirile modifica doar dashboard-ul integrat. Setarile functionale, precum intervalul Retele Electrice, sunt salvate persistent in integrare.</span></div>
+        <div class="support-note"><ha-icon icon="mdi:information-outline"></ha-icon><span>Preferințele de afișare sunt locale browserului. Denumirile locațiilor și setările funcționale sunt salvate în Home Assistant.</span></div>
         <div class="settings-grid">
           <div class="setting-block">
             <div><span class="eyebrow">aplicații furnizori</span><h3>Dispozitiv mobil</h3><p>Alege telefonul pe care se deschid aplicațiile furnizorilor din butoanele aflate în facturi.</p></div>
@@ -3852,7 +3899,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
             </label>
           </div>
         </div>
-        ${action?.message ? `<div class="action-message ${action.status === "error" ? "error" : "ok"}">${this._escape(action.message)}</div>` : ""}
+        ${action?.message && !action.section ? `<div class="action-message ${action.status === "error" ? "error" : action.status === "busy" ? "pending" : "ok"}" role="status">${this._escape(action.message)}</div>` : ""}
       </section>
 
       <section class="panel-card consumption-visibility-card">
@@ -3877,7 +3924,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         </div>
       </section>
       <section class="panel-card">
-        <div class="card-head"><div><span class="eyebrow">notificări</span><h2>Ce notificări primești</h2></div><button class="primary dark small" data-save-notification-settings ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" ? "Se salvează..." : "Salvează notificările"}</button></div>
+        <div class="card-head"><div><span class="eyebrow">notificări</span><h2>Ce notificări primești</h2></div><button class="primary dark small" data-save-notification-settings ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" && action.section === "notifications" ? "Se salvează..." : "Salvează notificările"}</button></div>
+        ${saveFeedback("notifications")}
         <div class="settings-grid compact">
           <div class="setting-block">
             <div><span class="eyebrow">telefon</span><h3>Dispozitiv pentru notificări</h3><p>Alege telefonul pe care se trimit notificările de facturi și indexuri. Notificările persistente din Home Assistant rămân active.</p></div>
@@ -3896,7 +3944,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         </div>
       </section>
       <section class="panel-card">
-        <div class="card-head"><div><span class="eyebrow">distributie si furnizare</span><h2>Asociere distribuitor - furnizor</h2><p>Leaga fiecare POD/NLC al distribuitorului de locul corespunzator al unui furnizor deja configurat. Asocierea este folosita numai in dashboard.</p></div><button class="primary dark small" data-save-distribution-links ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" ? "Se salveaza..." : "Salveaza asocierile"}</button></div>
+        <div class="card-head"><div><span class="eyebrow">distributie si furnizare</span><h2>Asociere distribuitor - furnizor</h2><p>Leaga fiecare POD/NLC al distribuitorului de locul corespunzator al unui furnizor deja configurat. Asocierea este folosita numai in dashboard.</p></div><button class="primary dark small" data-save-distribution-links ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" && action.section === "distribution" ? "Se salveaza..." : "Salveaza asocierile"}</button></div>
+        ${saveFeedback("distribution")}
         <div class="support-note"><ha-icon icon="mdi:information-outline"></ha-icon><span>Asocierea nu modifica entitatile Home Assistant si nu amesteca datele brute: distribuitorul ramane sursa pentru consum/indexuri, iar furnizorul pentru facturi si sold.</span></div>
         <div class="location-alias-list">
           ${distributionLocations.length ? distributionLocations.map((location) => {
@@ -3908,7 +3957,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         </div>
       </section>
       <section class="panel-card">
-        <div class="card-head"><div><span class="eyebrow">grupare facturi</span><h2>Locuri de consum pentru facturi</h2><p>Modifică gruparea reală folosită de card și de senzorul agregat. Valorile se salvează în entitățile de configurare ale integrării.</p></div><button class="primary dark small" data-save-billing-groups ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" ? "Se salvează..." : "Salvează grupările"}</button></div>
+        <div class="card-head"><div><span class="eyebrow">grupare facturi</span><h2>Locuri de consum pentru facturi</h2><p>Modifică gruparea reală folosită de card și de senzorul agregat. Valorile se salvează în entitățile de configurare ale integrării.</p></div><button class="primary dark small" data-save-billing-groups ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" && action.section === "billing" ? "Se salvează..." : "Salvează grupările"}</button></div>
+        ${saveFeedback("billing")}
         <div class="location-alias-list">
           ${billingGroups.length ? billingGroups.map((item) => {
             const value = this._settingsDrafts.has(`billing__${item.entityId}`) ? this._settingsDrafts.get(`billing__${item.entityId}`) : (item.savedValue || "");
@@ -3917,13 +3967,15 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         </div>
       </section>
       <section class="panel-card">
-        <div class="card-head"><div><span class="eyebrow">locații</span><h2>Denumiri afișate doar în dashboard</h2></div><button class="primary dark small" data-save-location-aliases ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" ? "Se salvează..." : "Salvează denumirile"}</button></div>
+        <div class="card-head"><div><span class="eyebrow">locații</span><h2>Denumiri locații în dashboard</h2></div><button class="primary dark small" data-save-location-aliases ${action?.status === "busy" || this._aliasesRemote === null || this._aliasesSaving || !this._hass?.user?.is_admin ? "disabled" : ""}>${action?.status === "busy" && action.section === "aliases" ? "Se salvează..." : "Salvează denumirile"}</button></div>
+        ${saveFeedback("aliases")}
+        <p>${this._aliasesError ? "Sincronizarea denumirilor este momentan indisponibilă." : this._aliasesRemote === null ? "Se încarcă denumirile din Home Assistant..." : "Denumirile sunt comune tuturor browserelor și dispozitivelor."} ${!this._hass?.user?.is_admin ? "Modificarea și migrarea necesită un administrator." : ""}</p>
         <div class="location-alias-list">
           ${locations.length ? locations.map((location) => {
             const key = this._locationKey(location);
             const raw = this._rawLocationName(location);
             const value = this._settingsDrafts.has(`alias__${key}`) ? this._settingsDrafts.get(`alias__${key}`) : (aliases[key] || "");
-            return `<label class="location-alias-row"><span><strong>${this._escape(raw)}</strong><small>Cheie: ${this._escape(key)}</small></span><input type="text" data-location-alias="${this._escape(key)}" placeholder="Nume afișat" value="${this._escape(value)}"></label>`;
+            return `<label class="location-alias-row"><span><strong>${this._escape(raw)}</strong><small>Cheie: ${this._escape(key)}</small></span><input type="text" data-location-alias="${this._escape(key)}" ${this._aliasesRemote === null || this._aliasesSaving || !this._hass?.user?.is_admin ? "disabled" : ""} placeholder="Nume afișat" value="${this._escape(value)}"></label>`;
           }).join("") : `<div class="empty">Nu există locații în senzorul agregat.</div>`}
         </div>
       </section>
@@ -4201,7 +4253,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       .hero-card strong { font-size:38px; letter-spacing:-.05em; margin:12px 0 6px; }
       .hero-card small { color:#6b7b90; font-weight:700; }
       .tabs { position:sticky; top:0; z-index:5; display:flex; gap:8px; padding:10px; margin:0 0 14px; background:rgba(255,255,255,.8); border:1px solid rgba(17,32,51,.08); border-radius:22px; backdrop-filter:blur(16px); box-shadow:0 14px 40px rgba(18,32,54,.08); overflow:auto; }
-      .tab { border:0; background:transparent; color:#526276; border-radius:16px; padding:11px 14px; display:flex; gap:8px; align-items:center; font-weight:800; white-space:nowrap; }
+      .tab { flex:0 0 auto; border:0; background:transparent; color:#526276; border-radius:16px; padding:11px 14px; display:flex; gap:8px; align-items:center; font-weight:800; white-space:nowrap; }
       .tab.active { background:#112033; color:#fff; box-shadow:0 10px 24px rgba(17,32,51,.22); }
       .metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
       .metric { background:rgba(255,255,255,.94); border:1px solid rgba(17,32,51,.07); border-radius:22px; padding:18px; box-shadow:0 10px 30px rgba(18,32,54,.08); display:grid; gap:6px; min-width:0; }
@@ -4376,6 +4428,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       .provider-status-row div { display:grid; gap:2px; }
       .provider-status-row span:not(.pill) { color:#6b7b90; font-size:13px; }
       .action-message { margin-top:14px; border-radius:16px; padding:12px 14px; font-weight:700; }
+      .settings-save-feedback { margin: 0 0 12px; }
+      .action-message.pending { background:var(--secondary-background-color, #eef2f6); color:var(--primary-text-color, #112033); }
       .action-message.ok { background:#e9f8ee; color:#14783c; }
       .action-message.warning { background:#fff7df; color:#8a5b00; }
       .action-message.error { background:#fff0e6; color:#b55415; }
@@ -4676,6 +4730,8 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       });
     });
     this.shadowRoot.querySelectorAll("[data-tab]").forEach((button) => {
+      if (this._boundTabButtons.has(button)) return;
+      this._boundTabButtons.add(button);
       button.addEventListener("click", () => {
         this._activeTab = button.getAttribute("data-tab") || "overview";
         this._render();
@@ -4935,7 +4991,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
           const value = String(select.value || "").trim();
           if (value) links[key] = value; else delete links[key];
         });
-        this._actions.set("settings", { status: "busy", message: "Se salveaza asocierile..." });
+        this._actions.set("settings", { section: "distribution", status: "busy", message: "Se salveaza asocierile..." });
         this._render();
         try {
           await this._hass.callService("utilitati_romania", "set_distribution_supplier_links", { links });
@@ -4943,9 +4999,9 @@ class UtilitatiRomaniaPanel extends HTMLElement {
           this._saveJsonPreference("distribution_supplier_links", links);
           this._distributionSupplierDrafts.clear();
           await this._ensureDistributionSupplierLinksLoaded(true);
-          this._actions.set("settings", { status: "ok", message: "Asocierile au fost salvate persistent in Home Assistant." });
+          this._actions.set("settings", { section: "distribution", status: "ok", message: "Asocierile au fost salvate persistent in Home Assistant." });
         } catch (error) {
-          this._actions.set("settings", { status: "error", message: `Nu am putut salva asocierile: ${error?.message || error}` });
+          this._actions.set("settings", { section: "distribution", status: "error", message: `Nu am putut salva asocierile: ${error?.message || error}` });
         }
         this._render();
       });
@@ -4956,7 +5012,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       saveBillingGroups.addEventListener("click", async () => {
         if (saveBillingGroups.disabled) return;
         const inputs = Array.from(this.shadowRoot.querySelectorAll("[data-billing-group]"));
-        this._actions.set("settings", { status: "busy", message: "Se salvează grupările facturilor..." });
+        this._actions.set("settings", { section: "billing", status: "busy", message: "Se salvează grupările facturilor..." });
         this._render();
         try {
           for (const input of inputs) {
@@ -4968,9 +5024,9 @@ class UtilitatiRomaniaPanel extends HTMLElement {
             await this._hass.callService("text", "set_value", { entity_id: entityId, value });
           }
           for (const input of inputs) this._settingsDrafts.delete(`billing__${input.getAttribute("data-billing-group")}`);
-          this._actions.set("settings", { status: "ok", message: "Grupările facturilor au fost salvate. Datele se vor regrupa după următorul refresh al senzorului agregat." });
+          this._actions.set("settings", { section: "billing", status: "ok", message: "Grupările facturilor au fost salvate. Datele se vor regrupa după următorul refresh al senzorului agregat." });
         } catch (err) {
-          this._actions.set("settings", { status: "error", message: err?.message || "Nu am putut salva grupările facturilor." });
+          this._actions.set("settings", { section: "billing", status: "error", message: err?.message || "Nu am putut salva grupările facturilor." });
         }
         this._interactiveUntil = 0;
     this._distributionChartModes = new Map();
@@ -4981,19 +5037,38 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     }
     const saveLocationAliases = this.shadowRoot.querySelector("[data-save-location-aliases]");
     if (saveLocationAliases) {
-      saveLocationAliases.addEventListener("click", () => {
-        if (saveLocationAliases.disabled) return;
-        const aliases = this._locationAliases();
-        this.shadowRoot.querySelectorAll("[data-location-alias]").forEach((input) => {
-          const key = input.getAttribute("data-location-alias");
-          const value = String(input.value || "").trim();
-          if (value) aliases[key] = value;
-          else delete aliases[key];
-        });
-        this._saveJsonPreference("location_aliases", aliases);
-        this._settingsDrafts.clear();
-        this._actions.set("settings", { status: "ok", message: "Denumirile afișate au fost salvate pentru acest dashboard." });
+      saveLocationAliases.addEventListener("click", async () => {
+        if (saveLocationAliases.disabled || this._aliasesSaving || !this._hass?.user?.is_admin || this._aliasesRemote === null) return;
+        // Trimitem doar câmpurile editate, nu un snapshot potențial vechi.
+        const drafts = Array.from(this._settingsDrafts).filter(([key]) => key.startsWith("alias__"));
+        const changes = Object.fromEntries(drafts.map(([key, value]) => [key.slice(7), String(value || "").trim() || null]));
+        if (!drafts.length) {
+          this._actions.set("settings", { section: "aliases", status: "ok", message: "Nu există modificări de salvat. Denumirile sunt deja salvate." });
+          this._render();
+          return;
+        }
+        this._aliasesSaving = true;
+        this._actions.set("settings", { section: "aliases", status: "busy", message: "Se salvează denumirile..." });
         this._render();
+        try {
+          // O citire pornită anterior trebuie să se termine înainte de salvare.
+          const deadline = Date.now() + 10000;
+          while (this._aliasesLoading && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+          if (this._aliasesLoading) throw new Error("Sincronizarea este încă în curs. Încearcă din nou.");
+          const response = await this._hass.callWS({ type: "utilitati_romania/location_aliases", changes });
+          this._aliasesRemote = Object.assign(Object.create(null), response.aliases);
+          this._aliasesError = false;
+          for (const [key, value] of drafts) {
+            if (this._settingsDrafts.get(key) === value) this._settingsDrafts.delete(key);
+          }
+          this._actions.set("settings", { section: "aliases", status: "ok", message: "Denumirile au fost salvate în Home Assistant." });
+        } catch (err) {
+          this._actions.set("settings", { section: "aliases", status: "error", message: err?.message || "Nu am putut salva denumirile. Modificările pot fi retrimise." });
+        } finally {
+          this._aliasesSaving = false;
+          this._interactiveUntil = 0;
+          this._render();
+        }
       });
     }
 
@@ -5004,13 +5079,13 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       saveNotificationSettings.addEventListener("click", async () => {
         if (saveNotificationSettings.disabled) return;
         const prefs = this._notificationPreferences();
-        this._actions.set("settings", { status: "busy", message: "Se salvează notificările..." });
+        this._actions.set("settings", { section: "notifications", status: "busy", message: "Se salvează notificările..." });
         this._render();
         try {
           await this._hass.callService("utilitati_romania", "set_notification_preferences", prefs);
-          this._actions.set("settings", { status: "ok", message: "Preferințele de notificare au fost salvate." });
+          this._actions.set("settings", { section: "notifications", status: "ok", message: "Preferințele de notificare au fost salvate." });
         } catch (err) {
-          this._actions.set("settings", { status: "error", message: err?.message || "Preferințele au fost salvate local, dar nu au putut fi trimise către backend." });
+          this._actions.set("settings", { section: "notifications", status: "error", message: err?.message || "Preferințele au fost salvate local, dar nu au putut fi trimise către backend." });
         }
         this._render();
       });
@@ -5276,7 +5351,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     if (preservePage && markup === (isDistribution ? this._distributionRenderedMarkup : this._yellowGridRenderedMarkup)) return;
     const pageScroll = preservePage ? this._captureYellowGridPageScroll() : [];
     if (isDistribution) this._activeDistributionTooltip = null;
-    this.shadowRoot.innerHTML = markup;
+    this._updateDashboardMarkup(markup);
     this._yellowGridRenderedMarkup = isYellowGrid ? markup : null;
     this._distributionRenderedMarkup = isDistribution ? markup : null;
     this._lastRenderedTab = this._activeTab;
@@ -5294,6 +5369,43 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     for (const [element, top, left] of pageScroll) {
       if (element.isConnected && (!isDistribution || element.scrollTop !== top || element.scrollLeft !== left)) {
         element.scrollTo({top, left, behavior: "instant"});
+      }
+    }
+  }
+
+  _updateDashboardMarkup(markup) {
+    const oldWrap = this.shadowRoot.querySelector(".wrap");
+    const oldNav = oldWrap?.querySelector(":scope > .tabs");
+    const oldLeft = oldNav?.scrollLeft ?? 0;
+    const tabChanged = this._lastRenderedTab !== this._activeTab;
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const newWrap = template.content.querySelector(".wrap");
+    const newNav = newWrap?.querySelector(":scope > .tabs");
+    const oldTabs = Array.from(oldNav?.querySelectorAll("[data-tab]") || []);
+    const newTabs = Array.from(newNav?.querySelectorAll("[data-tab]") || []);
+    const sameTabs = oldTabs.length === newTabs.length && oldTabs.every((button, index) =>
+      button.getAttribute("data-tab") === newTabs[index].getAttribute("data-tab"));
+    const selectors = [".hero", ".metrics", "main"];
+    const replacements = selectors.map(selector => [oldWrap?.querySelector(`:scope > ${selector}`), newWrap?.querySelector(`:scope > ${selector}`)]);
+    if (oldNav && newNav && sameTabs && replacements.every(([oldNode, newNode]) => oldNode && newNode)) {
+      // Keep the actual scroll container and its buttons attached during data updates.
+      // This preserves native scrollbar drag, touch momentum and keyboard focus.
+      for (const [oldNode, newNode] of replacements) oldNode.replaceWith(newNode);
+      oldTabs.forEach((button, index) => button.classList.toggle("active", newTabs[index].classList.contains("active")));
+    } else {
+      this.shadowRoot.innerHTML = markup;
+      const nav = this.shadowRoot.querySelector(".tabs");
+      if (nav) nav.scrollLeft = oldLeft;
+    }
+    if (tabChanged) {
+      const nav = this.shadowRoot.querySelector(".tabs");
+      const active = nav?.querySelector(".tab.active");
+      if (nav && active) {
+        const bounds = nav.getBoundingClientRect();
+        const button = active.getBoundingClientRect();
+        if (button.left < bounds.left) nav.scrollLeft += button.left - bounds.left - 10;
+        else if (button.right > bounds.right) nav.scrollLeft += button.right - bounds.right + 10;
       }
     }
   }

@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.6";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.7";
 
 class UtilitatiRomaniaFacturiCard extends HTMLElement {
   setConfig(config) {

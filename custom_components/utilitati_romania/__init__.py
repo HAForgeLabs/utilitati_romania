@@ -44,6 +44,7 @@ from .const import (
 from .coordonator import CoordonatorUtilitatiRomania
 from .modele import ConsumUtilitate, ContUtilitate, FacturaUtilitate, InstantaneuFurnizor
 from .grupare_facturi import async_incarca_grupari_facturi
+from .aliasuri_locatii import obtine_manager_aliasuri
 from .locuri_ignorate import (
     async_incarca_locuri_ignorate,
     async_seteaza_loc_consum_ignorat,
@@ -74,7 +75,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.6"
+_FRONTEND_VERSION = "1.19.7"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
@@ -228,6 +229,28 @@ def _async_schedule_startup_refresh(
             EVENT_HOMEASSISTANT_STARTED, _launch_after_started
         )
 
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "utilitati_romania/location_aliases",
+    vol.Optional("changes"): {vol.All(str, vol.Length(min=1, max=2048)): vol.Any(None, vol.All(str, vol.Length(max=1024)))},
+    vol.Optional("migrate", default=False): bool,
+})
+@websocket_api.async_response
+async def _websocket_location_aliases(hass, connection, msg):
+    changes = msg.get("changes")
+    if changes is not None and not connection.user.is_admin:
+        connection.send_error(msg["id"], "unauthorized", "Doar administratorii pot modifica denumirile locațiilor.")
+        return
+    if changes is not None:
+        changes = {key: (value.strip() or None) if value is not None else None for key, value in changes.items()}
+    try:
+        aliases = await obtine_manager_aliasuri(hass).actualizeaza(changes, migrare=msg["migrate"])
+    except Exception:
+        _LOGGER.exception("Nu s-au putut accesa denumirile locațiilor")
+        connection.send_error(msg["id"], "alias_storage_error", "Nu s-au putut accesa denumirile locațiilor.")
+        return
+    connection.send_result(msg["id"], {"aliases": aliases})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "utilitati_romania/distribution_supplier_links"})
@@ -1194,6 +1217,7 @@ def _async_ensure_services(hass: HomeAssistant) -> None:
 
     hass.services.async_register(DOMENIU, SERVICIU_SET_CONSUMPTION_POINT_VISIBILITY, _async_handle_set_consumption_point_visibility)
     hass.services.async_register(DOMENIU, SERVICIU_SET_DISTRIBUTION_SUPPLIER_LINKS, _async_handle_set_distribution_supplier_links)
+    websocket_api.async_register_command(hass, _websocket_location_aliases)
     websocket_api.async_register_command(hass, _websocket_distribution_supplier_links)
     websocket_api.async_register_command(hass, _websocket_dashboard_payload)
     websocket_api.async_register_command(hass, _websocket_yellowgrid_dashboard)
