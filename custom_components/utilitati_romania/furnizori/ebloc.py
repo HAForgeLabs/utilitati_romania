@@ -66,6 +66,10 @@ class EroareAutentificareEbloc(EroareApiEbloc):
     pass
 
 
+class SesiuneIndexRespinsaEbloc(EroareAutentificareEbloc):
+    """Portalul a refuzat explicit POST-ul de index cu nologin."""
+
+
 class CodEblocNecesar(EroareAutentificareEbloc):
     """Portalul solicită un cod de verificare."""
 
@@ -145,6 +149,7 @@ class ClientApiEbloc:
         self._date_info: dict[str, Any] = {}
         self._cod_necesar = False
         self._blocare_login = asyncio.Lock()
+        self._blocare_operatii = asyncio.Lock()
 
     def _reseteaza_sesiunea_portal(self, *, sterge_cookie: bool = True) -> None:
         self._id_sesiune = None
@@ -382,9 +387,11 @@ class ClientApiEbloc:
         parametri: dict[str, Any],
     ) -> str:
         await self._asigura_sesiune()
+        url = f"{URL_API_EBLOC}/{endpoint}"
+        cookie_autentificat = "__Host-EBLOC" in self._sesiune.cookie_jar.filter_cookies(URL(url))
         try:
             async with self._sesiune.post(
-                f"{URL_API_EBLOC}/{endpoint}",
+                url,
                 data={k: v for k, v in parametri.items() if v is not None},
                 headers={
                     "User-Agent": ANTETE_WEB_EBLOC["User-Agent"],
@@ -394,13 +401,33 @@ class ClientApiEbloc:
                     "X-Requested-With": "XMLHttpRequest",
                 },
                 timeout=TIMEOUT_EBLOC,
+                allow_redirects=False,
             ) as raspuns:
                 text = (await raspuns.text()).strip()
+                cod = text.lower()
+                neautentificat = _este_raspuns_neautentificat(text)
+                coduri_cunoscute = {
+                    "ok", "nologin", "not_logged", "notlogged", "unauthorized",
+                    "lock_sync", "readonly", "data", "nok", "minus",
+                    "exagerat", "exagerat-1000", "exagerat-max",
+                }
+                categorie = cod if cod in coduri_cunoscute else (
+                    "neautentificat" if neautentificat else "necunoscut"
+                )
+                _LOGGER.warning(
+                    "[EBLOC INDEX DIAG] endpoint=%s HTTP=%s rezultat=%s cookie_autentificat=%s",
+                    endpoint, raspuns.status, categorie, cookie_autentificat,
+                )
                 if raspuns.status in (401, 403):
                     raise EroareAutentificareEbloc(f"Sesiune web e-bloc.ro invalidă pentru {endpoint}")
-                if raspuns.status >= 400:
-                    raise EroareConectareEbloc(f"HTTP {raspuns.status} pentru {endpoint}: {text[:300]}")
-                if _este_raspuns_neautentificat(text):
+                if not 200 <= raspuns.status < 300:
+                    raise EroareConectareEbloc(
+                        f"HTTP {raspuns.status} pentru {endpoint}. "
+                        "Verifică în portal dacă indexul a fost salvat înainte de a reîncerca."
+                    )
+                if cod == "nologin":
+                    raise SesiuneIndexRespinsaEbloc(f"Sesiune web e-bloc.ro expirată pentru {endpoint}")
+                if neautentificat:
                     raise EroareAutentificareEbloc(
                         f"Sesiune web e-bloc.ro expirată pentru {endpoint}"
                     )
@@ -408,7 +435,11 @@ class ClientApiEbloc:
         except EroareApiEbloc:
             raise
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise EroareConectareEbloc(f"Eroare de conectare la {endpoint}: {err}") from err
+            _LOGGER.warning("[EBLOC INDEX DIAG] endpoint=%s rezultat=eroare_transport", endpoint)
+            raise EroareConectareEbloc(
+                f"Conectarea la {endpoint} a eșuat. "
+                "Verifică în portal dacă indexul a fost salvat înainte de a reîncerca."
+            ) from err
 
     async def _pagina_web(self, cale: str, *, referer: str | None = None) -> str:
         await self._asigura_sesiune()
@@ -503,6 +534,11 @@ class ClientApiEbloc:
         }
 
     async def async_obtine_date(self) -> dict[str, Any]:
+        # Nu resetăm sesiunea în timp ce o transmitere de index este activă.
+        async with self._blocare_operatii:
+            return await self._async_obtine_date_cu_reincercare()
+
+    async def _async_obtine_date_cu_reincercare(self) -> dict[str, Any]:
         ultima_eroare: Exception | None = None
 
         for incercare in range(2):
@@ -726,23 +762,31 @@ class ClientApiEbloc:
             "pIndecsi": 1,
         }
 
-        raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
+        async with self._blocare_operatii:
+            _LOGGER.warning("[EBLOC INDEX DIAG] incercare=1")
+            try:
+                raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
+            except SesiuneIndexRespinsaEbloc:
+                # Numai un refuz explicit nologin garantează că putem relua POST-ul.
+                # Folosim fluxul existent, inclusiv golirea cookie-urilor și 2FA.
+                _LOGGER.warning("[EBLOC INDEX DIAG] nologin; refacere completa sesiune")
+                try:
+                    await self._reautentifica_portal()
+                except CodEblocNecesar:
+                    _LOGGER.warning("[EBLOC INDEX DIAG] reautentificare=2fa_necesar")
+                    raise
+                except EroareApiEbloc as err:
+                    _LOGGER.warning(
+                        "[EBLOC INDEX DIAG] reautentificare=esuata tip=%s",
+                        type(err).__name__,
+                    )
+                    raise
+                _LOGGER.warning("[EBLOC INDEX DIAG] reautentificare=ok incercare=2")
+                raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
+
         cod = raspuns.strip().lower()
-
-        # AjaxSetIndex.php răspunde cu `nologin` dacă sesiunea portalului a
-        # expirat. În acest caz primul POST nu a salvat nimic, deci putem
-        # reautentifica și relua o singură dată în siguranță.
-        if cod == "nologin":
-            self._id_sesiune = None
-            await self.async_login()
-            raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
-            cod = raspuns.strip().lower()
-
         if cod == "ok":
             return cod
-        if cod == "nologin":
-            self._id_sesiune = None
-            raise EroareAutentificareEbloc("Sesiunea e-bloc.ro a expirat înainte de transmiterea indexului")
 
         mesaje = {
             "lock_sync": "Datele e-bloc.ro sunt în curs de actualizare. Reîncearcă în câteva secunde.",
@@ -757,7 +801,7 @@ class ClientApiEbloc:
         raise EroareRaspunsEbloc(
             mesaje.get(
                 cod,
-                f"Răspuns neașteptat la transmiterea indexului e-bloc.ro: {raspuns[:120]}",
+                "Răspuns neașteptat la transmiterea indexului e-bloc.ro. Verifică în portal dacă indexul a fost salvat înainte de a reîncerca.",
             )
         )
 
@@ -931,14 +975,17 @@ class ClientFurnizorEbloc(ClientFurnizor):
         parti = str(id_cont or "").split("_", 1)
         if len(parti) != 2:
             raise EroareRaspunsEbloc("ID cont e-bloc.ro invalid pentru transmiterea indexului")
-        return await self.api.async_trimite_index(
-            parti[0],
-            parti[1],
-            luna,
-            str(id_contor),
-            str(nume_contor),
-            int(index_server),
-        )
+        try:
+            return await self.api.async_trimite_index(
+                parti[0],
+                parti[1],
+                luna,
+                str(id_contor),
+                str(nume_contor),
+                int(index_server),
+            )
+        except EroareAutentificareEbloc as err:
+            raise EroareAutentificare(str(err)) from err
 
     async def async_curata_sesiuni_vechi(self) -> dict[str, Any]:
         return await self.api.async_curata_sesiuni_vechi()

@@ -43,7 +43,7 @@ from .retele_electrice_device import alias_loc_retele_electrice, info_device_ret
 from .naming import build_provider_slug
 from .furnizori.apa_brasov import nume_scurt_locatie_apa_brasov
 from .furnizori.retele_electrice import aplica_date_instantanee
-from .exceptions import EroareUtilitatiRomania
+from .exceptions import EroareAutentificare, EroareUtilitatiRomania
 
 from .storage_citiri import async_salveaza_citire
 from .premier_index_history import async_check_confirmation, async_record_confirmation
@@ -1148,6 +1148,14 @@ class ButonTrimiteIndexEbloc(EntitateUtilitatiRomania, ButtonEntity):
             await self.coordinator.async_request_refresh()
         except Exception as err:
             mesaj = str(err) or "Transmiterea indexului e-bloc.ro a eșuat."
+            if isinstance(err, EroareAutentificare):
+                # O acțiune de entitate nu pornește automat fluxul reauth din HA.
+                self.coordinator.intrare.async_start_reauth(self.hass)
+                _LOGGER.warning("[EBLOC INDEX DIAG] reauth_ha=solicitata")
+                mesaj += (
+                    " Home Assistant va solicita reautentificarea. "
+                    "După finalizare, verifică indexul în portal și reia manual transmiterea dacă este necesar."
+                )
             persistent_notification.async_create(
                 self.hass,
                 (
