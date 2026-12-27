@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from email.utils import formatdate, parsedate_to_datetime
 from html.parser import HTMLParser
 from http.cookies import CookieError, SimpleCookie
+from ipaddress import IPv4Address
 import logging
 import re
 import time
@@ -25,6 +26,8 @@ _LOGGER = logging.getLogger(__name__)
 
 URL_EBLOC = "https://www.e-bloc.ro"
 URL_API_EBLOC = "https://www.e-bloc.ro/ajax"
+URL_IPV4_EBLOC = "https://upload.xisoft.net/XiGetRealIp.php"
+TIMEOUT_IPV4_EBLOC = ClientTimeout(total=10)
 TIMEOUT_EBLOC = ClientTimeout(total=30)
 
 ANTETE_WEB_EBLOC = {
@@ -64,10 +67,6 @@ class EroareApiEbloc(Exception):
 
 class EroareAutentificareEbloc(EroareApiEbloc):
     pass
-
-
-class SesiuneIndexRespinsaEbloc(EroareAutentificareEbloc):
-    """Portalul a refuzat explicit POST-ul de index cu nologin."""
 
 
 class CodEblocNecesar(EroareAutentificareEbloc):
@@ -385,6 +384,9 @@ class ClientApiEbloc:
         self,
         endpoint: str,
         parametri: dict[str, Any],
+        *,
+        referer: str,
+        jquery: bool = True,
     ) -> str:
         await self._asigura_sesiune()
         url = f"{URL_API_EBLOC}/{endpoint}"
@@ -395,10 +397,10 @@ class ClientApiEbloc:
                 data={k: v for k, v in parametri.items() if v is not None},
                 headers={
                     "User-Agent": ANTETE_WEB_EBLOC["User-Agent"],
-                    "Accept": "text/plain, */*; q=0.01",
+                    "Accept": "text/plain, */*; q=0.01" if jquery else "*/*",
                     "Origin": URL_EBLOC,
-                    "Referer": f"{URL_EBLOC}/index.php?page=10",
-                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": referer,
+                    **({"X-Requested-With": "XMLHttpRequest"} if jquery else {}),
                 },
                 timeout=TIMEOUT_EBLOC,
                 allow_redirects=False,
@@ -425,11 +427,9 @@ class ClientApiEbloc:
                         f"HTTP {raspuns.status} pentru {endpoint}. "
                         "Verifică în portal dacă indexul a fost salvat înainte de a reîncerca."
                     )
-                if cod == "nologin":
-                    raise SesiuneIndexRespinsaEbloc(f"Sesiune web e-bloc.ro expirată pentru {endpoint}")
                 if neautentificat:
                     raise EroareAutentificareEbloc(
-                        f"Sesiune web e-bloc.ro expirată pentru {endpoint}"
+                        f"Portalul e-bloc.ro a respins autentificarea pentru {endpoint}"
                     )
                 return text
         except EroareApiEbloc:
@@ -741,6 +741,112 @@ class ClientApiEbloc:
             },
         )
 
+    async def _obtine_ipv4_public(self) -> str | None:
+        """Identifică adresa publică prin serviciul folosit de portal, fără cookie-uri."""
+        try:
+            async with aiohttp.ClientSession(
+                connector=self._sesiune.connector,
+                connector_owner=False,
+                cookie_jar=aiohttp.DummyCookieJar(),
+                timeout=TIMEOUT_IPV4_EBLOC,
+                trust_env=False,
+            ) as sesiune_ip:
+                async with sesiune_ip.get(
+                    URL_IPV4_EBLOC,
+                    headers={
+                        "User-Agent": ANTETE_WEB_EBLOC["User-Agent"],
+                        "Accept": "*/*",
+                        "Origin": URL_EBLOC,
+                        "Referer": f"{URL_EBLOC}/",
+                    },
+                    allow_redirects=False,
+                ) as raspuns:
+                    _LOGGER.warning("[EBLOC INDEX DIAG] serviciu_ipv4 HTTP=%s", raspuns.status)
+                    if raspuns.status != 200:
+                        return None
+                    ip = IPv4Address((await raspuns.text()).strip())
+                    if not ip.is_global or ip.is_multicast or ip.is_reserved:
+                        return None
+                    return str(ip)
+        except (ValueError, aiohttp.ClientError, TimeoutError):
+            return None
+
+    async def _pregateste_transmitere_index(self) -> str:
+        # În portal, încărcarea paginii de indexuri precedă actualizarea IPv4.
+        cale = f"index.php?page=10&t={int(time.time())}"
+        referer = f"{URL_EBLOC}/{cale}"
+        pagina = await self._pagina_web(cale)
+        _LOGGER.warning(
+            "[EBLOC INDEX DIAG] pagina_index=primita script_index=%s",
+            "pageindex.js" in pagina.lower(),
+        )
+
+        ip = await self._obtine_ipv4_public()
+        if ip is None:
+            # Nu blocăm conturile care funcționează fără acest pas și nu inventăm IP-uri.
+            _LOGGER.warning("[EBLOC INDEX DIAG] ipv4=indisponibil; transmitere fara inregistrare")
+            return referer
+
+        _LOGGER.warning("[EBLOC INDEX DIAG] ipv4=valid; inregistrare")
+        try:
+            raspuns = await self._cerere_web_text(
+                "AjaxSetRealIp.php", {"pIpPublic": ip}, referer=referer, jquery=False,
+            )
+        except EroareAutentificareEbloc:
+            # Un refuz de autentificare în pregătire se verifică înainte de POST-ul indexului.
+            raise
+        except EroareApiEbloc as err:
+            _LOGGER.warning(
+                "[EBLOC INDEX DIAG] inregistrare_ipv4=esuata tip=%s; transmitere fara confirmare",
+                type(err).__name__,
+            )
+        else:
+            _LOGGER.warning(
+                "[EBLOC INDEX DIAG] inregistrare_ipv4=%s",
+                "ok" if raspuns.strip().lower() == "ok" else "neconfirmata",
+            )
+        return referer
+
+    async def _verifica_refuz_index(self, eroare: EroareAutentificareEbloc) -> None:
+        """Separă refuzul operației de expirarea sesiunii generale, fără resetare."""
+        if isinstance(eroare, CodEblocNecesar):
+            raise eroare
+        try:
+            pagina = await self._pagina_web("index.php?page=19")
+        except CodEblocNecesar:
+            raise
+        except EroareAutentificareEbloc:
+            _LOGGER.warning("[EBLOC INDEX DIAG] sesiune_citire=respinsa; reauth_necesara")
+            # Nu ștergem cookie-urile și nu declanșăm login automat din această acțiune.
+            raise eroare
+        except EroareApiEbloc as err:
+            _LOGGER.warning(
+                "[EBLOC INDEX DIAG] sesiune_citire=neconfirmata tip=%s; sesiune_pastrata",
+                type(err).__name__,
+            )
+            raise EroareRaspunsEbloc(
+                "Portalul a refuzat operația de index și nu am putut verifica sesiunea generală. "
+                "Sesiunea existentă a fost păstrată. Verifică indexul în portal."
+            ) from eroare
+
+        # Aceleași semne de autentificare folosite la validarea loginului.
+        confirmata = bool(_extrage_conturi_din_pagina_web(pagina)[0]) or bool(
+            re.search(r"index\.php\?page=5(?:[&\"']|$)", pagina)
+        )
+        _LOGGER.warning(
+            "[EBLOC INDEX DIAG] sesiune_citire=%s; sesiune_pastrata",
+            "valida" if confirmata else "neconfirmata",
+        )
+        mesaj = (
+            "Portalul e-bloc.ro a refuzat operația de index, deși sesiunea generală este validă."
+            if confirmata else
+            "Portalul e-bloc.ro a refuzat operația de index; starea sesiunii generale nu a putut fi confirmată."
+        )
+        raise EroareRaspunsEbloc(
+            f"{mesaj} Sesiunea existentă a fost păstrată, fără reautentificare automată. "
+            "Verifică indexul în portal."
+        ) from eroare
+
     async def async_trimite_index(
         self,
         id_asociatie: str,
@@ -765,24 +871,13 @@ class ClientApiEbloc:
         async with self._blocare_operatii:
             _LOGGER.warning("[EBLOC INDEX DIAG] incercare=1")
             try:
-                raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
-            except SesiuneIndexRespinsaEbloc:
-                # Numai un refuz explicit nologin garantează că putem relua POST-ul.
-                # Folosim fluxul existent, inclusiv golirea cookie-urilor și 2FA.
-                _LOGGER.warning("[EBLOC INDEX DIAG] nologin; refacere completa sesiune")
-                try:
-                    await self._reautentifica_portal()
-                except CodEblocNecesar:
-                    _LOGGER.warning("[EBLOC INDEX DIAG] reautentificare=2fa_necesar")
-                    raise
-                except EroareApiEbloc as err:
-                    _LOGGER.warning(
-                        "[EBLOC INDEX DIAG] reautentificare=esuata tip=%s",
-                        type(err).__name__,
-                    )
-                    raise
-                _LOGGER.warning("[EBLOC INDEX DIAG] reautentificare=ok incercare=2")
-                raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
+                referer = await self._pregateste_transmitere_index()
+                raspuns = await self._cerere_web_text(
+                    "AjaxSetIndex.php", parametri, referer=referer,
+                )
+            except EroareAutentificareEbloc as err:
+                await self._verifica_refuz_index(err)
+                raise  # Garanție: verificarea trebuie să raporteze întotdeauna refuzul.
 
         cod = raspuns.strip().lower()
         if cod == "ok":
