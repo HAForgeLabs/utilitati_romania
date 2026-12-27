@@ -6,6 +6,8 @@ from datetime import date, datetime, timezone
 from email.utils import formatdate, parsedate_to_datetime
 from html.parser import HTMLParser
 from http.cookies import CookieError, SimpleCookie
+from ipaddress import IPv4Address
+import json
 import logging
 import re
 import time
@@ -25,6 +27,8 @@ _LOGGER = logging.getLogger(__name__)
 
 URL_EBLOC = "https://www.e-bloc.ro"
 URL_API_EBLOC = "https://www.e-bloc.ro/ajax"
+URL_IPV4_EBLOC = "https://upload.xisoft.net/XiGetRealIp.php"
+TIMEOUT_IPV4_EBLOC = ClientTimeout(total=10)
 TIMEOUT_EBLOC = ClientTimeout(total=30)
 
 ANTETE_WEB_EBLOC = {
@@ -56,6 +60,15 @@ def _este_raspuns_neautentificat(text: str) -> bool:
         return False
     nume = _FormulareEbloc(continut).nume
     return "pcod2fa" in nume or {"puser", "ppass"} <= nume
+
+
+def _extrage_token_csrf(pagina: str) -> str | None:
+    """Preia tokenul CSRF declarat de portal, fără a-l persista."""
+    valori = set(re.findall(
+        r"""\b(?:var|let|const)\s+gCSRF\s*=\s*["']([A-Za-z0-9_-]{16,256})["']\s*;""",
+        pagina,
+    ))
+    return next(iter(valori)) if len(valori) == 1 else None
 
 
 class EroareApiEbloc(Exception):
@@ -145,6 +158,7 @@ class ClientApiEbloc:
         self._date_info: dict[str, Any] = {}
         self._cod_necesar = False
         self._blocare_login = asyncio.Lock()
+        self._blocare_operatii = asyncio.Lock()
 
     def _reseteaza_sesiunea_portal(self, *, sterge_cookie: bool = True) -> None:
         self._id_sesiune = None
@@ -380,35 +394,48 @@ class ClientApiEbloc:
         self,
         endpoint: str,
         parametri: dict[str, Any],
+        *,
+        referer: str,
+        jquery: bool = True,
+        accept: str | None = None,
     ) -> str:
         await self._asigura_sesiune()
+        url = f"{URL_API_EBLOC}/{endpoint}"
         try:
             async with self._sesiune.post(
-                f"{URL_API_EBLOC}/{endpoint}",
+                url,
                 data={k: v for k, v in parametri.items() if v is not None},
                 headers={
                     "User-Agent": ANTETE_WEB_EBLOC["User-Agent"],
-                    "Accept": "text/plain, */*; q=0.01",
+                    "Accept": accept or ("text/plain, */*; q=0.01" if jquery else "*/*"),
                     "Origin": URL_EBLOC,
-                    "Referer": f"{URL_EBLOC}/index.php?page=10",
-                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": referer,
+                    **({"X-Requested-With": "XMLHttpRequest"} if jquery else {}),
                 },
                 timeout=TIMEOUT_EBLOC,
+                allow_redirects=False,
             ) as raspuns:
                 text = (await raspuns.text()).strip()
+                neautentificat = _este_raspuns_neautentificat(text)
                 if raspuns.status in (401, 403):
                     raise EroareAutentificareEbloc(f"Sesiune web e-bloc.ro invalidă pentru {endpoint}")
-                if raspuns.status >= 400:
-                    raise EroareConectareEbloc(f"HTTP {raspuns.status} pentru {endpoint}: {text[:300]}")
-                if _este_raspuns_neautentificat(text):
+                if not 200 <= raspuns.status < 300:
+                    raise EroareConectareEbloc(
+                        f"HTTP {raspuns.status} pentru {endpoint}. "
+                        "Verifică în portal dacă indexul a fost salvat înainte de a reîncerca."
+                    )
+                if neautentificat:
                     raise EroareAutentificareEbloc(
-                        f"Sesiune web e-bloc.ro expirată pentru {endpoint}"
+                        f"Portalul e-bloc.ro a respins autentificarea pentru {endpoint}"
                     )
                 return text
         except EroareApiEbloc:
             raise
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise EroareConectareEbloc(f"Eroare de conectare la {endpoint}: {err}") from err
+            raise EroareConectareEbloc(
+                f"Conectarea la {endpoint} a eșuat. "
+                "Verifică în portal dacă indexul a fost salvat înainte de a reîncerca."
+            ) from err
 
     async def _pagina_web(self, cale: str, *, referer: str | None = None) -> str:
         await self._asigura_sesiune()
@@ -503,6 +530,11 @@ class ClientApiEbloc:
         }
 
     async def async_obtine_date(self) -> dict[str, Any]:
+        # Nu resetăm sesiunea în timp ce o transmitere de index este activă.
+        async with self._blocare_operatii:
+            return await self._async_obtine_date_cu_reincercare()
+
+    async def _async_obtine_date_cu_reincercare(self) -> dict[str, Any]:
         ultima_eroare: Exception | None = None
 
         for incercare in range(2):
@@ -705,6 +737,160 @@ class ClientApiEbloc:
             },
         )
 
+    async def _obtine_ipv4_public(self) -> str | None:
+        """Identifică adresa publică prin serviciul folosit de portal, fără cookie-uri."""
+        try:
+            async with aiohttp.ClientSession(
+                connector=self._sesiune.connector,
+                connector_owner=False,
+                cookie_jar=aiohttp.DummyCookieJar(),
+                timeout=TIMEOUT_IPV4_EBLOC,
+                trust_env=False,
+            ) as sesiune_ip:
+                async with sesiune_ip.get(
+                    URL_IPV4_EBLOC,
+                    headers={
+                        "User-Agent": ANTETE_WEB_EBLOC["User-Agent"],
+                        "Accept": "*/*",
+                        "Origin": URL_EBLOC,
+                        "Referer": f"{URL_EBLOC}/",
+                    },
+                    allow_redirects=False,
+                ) as raspuns:
+                    if raspuns.status != 200:
+                        return None
+                    ip = IPv4Address((await raspuns.text()).strip())
+                    if not ip.is_global or ip.is_multicast or ip.is_reserved:
+                        return None
+                    return str(ip)
+        except (ValueError, aiohttp.ClientError, TimeoutError):
+            return None
+
+    async def _citeste_context_index(
+        self, endpoint: str, parametri: dict[str, Any], *, referer: str,
+    ) -> list[dict[str, Any]]:
+        """Citește contextul de salvare fără a expune datele brute în diagnostic."""
+        text = await self._cerere_web_text(
+            endpoint, parametri, referer=referer,
+            accept="application/json, text/javascript, */*; q=0.01",
+        )
+        try:
+            date = json.loads(text)
+        except (ValueError, TypeError) as err:
+            raise EroareRaspunsEbloc(
+                f"Portalul nu a returnat un context JSON valid pentru {endpoint}."
+            ) from err
+        intrari = _dicturi_din_structura(date)
+        stari = {str(item.get("status", "")).strip().lower() for item in intrari}
+        if stari & {"nologin", "not_logged", "notlogged", "unauthorized"}:
+            raise EroareAutentificareEbloc(f"Portalul a refuzat contextul pentru {endpoint}.")
+        if stari - {"", "ok"}:
+            raise EroareRaspunsEbloc(f"Portalul a refuzat citirea contextului pentru {endpoint}.")
+        return intrari
+
+    async def _pregateste_transmitere_index(
+        self, id_asociatie: str, id_apartament: str, luna: str,
+        id_contor: str, index_server: int,
+    ) -> tuple[str, str, str]:
+        # Ordinea observată în portal: pagină, luni, IP, contoare, salvare.
+        cale = f"index.php?page=10&t={int(time.time())}"
+        referer = f"{URL_EBLOC}/{cale}"
+        pagina = await self._pagina_web(cale)
+        token_csrf = _extrage_token_csrf(pagina)
+        if not token_csrf:
+            raise EroareRaspunsEbloc(
+                "Portalul e-bloc.ro nu a furnizat tokenul necesar transmiterii indexului. "
+                "Sesiunea existentă a fost păstrată; verifică actualizarea integrării."
+            )
+
+        luni = await self._citeste_context_index(
+            "AjaxGetIndexLuni.php", {"pIdAsoc": id_asociatie}, referer=referer,
+        )
+        potriviri_luna = [item for item in luni if str(item.get("luna", "")).strip() == luna]
+        luna_deschisa = len(potriviri_luna) == 1 and _bool_sigur(potriviri_luna[0].get("open")) is True
+        if not luna_deschisa:
+            raise EroareRaspunsEbloc(
+                "Luna de citire nu a putut fi confirmată ca deschisă în portal. "
+                "Actualizează datele și verifică perioada de citire."
+            )
+
+        ip = await self._obtine_ipv4_public()
+        if ip is not None:
+            try:
+                raspuns = await self._cerere_web_text(
+                    "AjaxSetRealIp.php", {"pIpPublic": ip}, referer=referer, jquery=False,
+                )
+            except EroareAutentificareEbloc:
+                raise
+            except EroareApiEbloc as err:
+                _LOGGER.debug("Înregistrarea IPv4 e-bloc.ro a eșuat: %s", type(err).__name__)
+            else:
+                if raspuns.strip().lower() != "ok":
+                    _LOGGER.debug("Înregistrarea IPv4 e-bloc.ro nu a fost confirmată.")
+
+        contoare = await self._citeste_context_index(
+            "AjaxGetIndexContoare.php",
+            {"pIdAsoc": id_asociatie, "pLuna": luna, "pIdAp": -1},
+            referer=referer,
+        )
+        potriviri = [
+            item for item in contoare
+            if str(item.get("id_ap", "")).strip() == id_apartament
+            and str(item.get("id_contor", "")).strip() == id_contor
+        ]
+        if len(potriviri) != 1:
+            raise EroareRaspunsEbloc(
+                "Contorul nu a putut fi identificat unic pentru apartamentul ales în portal. "
+                "Actualizează datele înainte de a reîncerca."
+            )
+
+        contor = potriviri[0]
+        titlu = contor.get("titlu")
+        if not isinstance(titlu, str) or not titlu.strip():
+            raise EroareRaspunsEbloc("Portalul nu a furnizat denumirea contorului pentru salvare.")
+        try:
+            flag = int(contor["flag"])
+            index_vechi = int(contor["index_vechi"])
+        except (KeyError, TypeError, ValueError) as err:
+            raise EroareRaspunsEbloc("Portalul nu a furnizat datele necesare verificării contorului.") from err
+        necesita_fotografie = bool(flag & 16) and not str(contor.get("guid") or "").strip()
+        if necesita_fotografie:
+            raise EroareRaspunsEbloc("Pentru acest contor este obligatorie o fotografie. Transmite indexul din portal.")
+        if index_server < index_vechi:
+            raise EroareRaspunsEbloc("Indexul introdus este mai mic decât indexul precedent actualizat din portal.")
+        return referer, titlu, token_csrf
+
+    async def _verifica_refuz_index(self, eroare: EroareAutentificareEbloc) -> None:
+        """Separă refuzul operației de expirarea sesiunii generale, fără resetare."""
+        if isinstance(eroare, CodEblocNecesar):
+            raise eroare
+        try:
+            pagina = await self._pagina_web("index.php?page=19")
+        except CodEblocNecesar:
+            raise
+        except EroareAutentificareEbloc:
+            # Nu ștergem cookie-urile și nu declanșăm login automat din această acțiune.
+            raise eroare
+        except EroareApiEbloc as err:
+            raise EroareRaspunsEbloc(
+                "Portalul a refuzat operația de index și nu am putut verifica sesiunea generală. "
+                "Sesiunea existentă a fost păstrată. Verifică indexul în portal."
+            ) from eroare
+
+        # Aceleași semne de autentificare folosite la validarea loginului.
+        confirmata = bool(_extrage_conturi_din_pagina_web(pagina)[0]) or bool(
+            re.search(r"index\.php\?page=5(?:[&\"']|$)", pagina)
+        )
+        mesaj = (
+            "Portalul e-bloc.ro a refuzat operația de index, deși sesiunea generală este validă."
+            if confirmata else
+            "Portalul e-bloc.ro a refuzat operația de index; starea sesiunii generale nu a putut fi confirmată."
+        )
+        raise EroareRaspunsEbloc(
+            f"{mesaj} Sesiunea existentă a fost păstrată, fără reautentificare automată. "
+            "Verifică indexul în portal."
+        ) from eroare
+
     async def async_trimite_index(
         self,
         id_asociatie: str,
@@ -726,23 +912,23 @@ class ClientApiEbloc:
             "pIndecsi": 1,
         }
 
-        raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
+        async with self._blocare_operatii:
+            try:
+                referer, nume_actual, token_csrf = await self._pregateste_transmitere_index(
+                    id_asociatie, id_apartament, luna, id_contor, index_server,
+                )
+                parametri["pNumeContor_1"] = nume_actual
+                parametri["pCSRF"] = token_csrf
+                raspuns = await self._cerere_web_text(
+                    "AjaxSetIndex.php", parametri, referer=referer,
+                )
+            except EroareAutentificareEbloc as err:
+                await self._verifica_refuz_index(err)
+                raise  # Garanție: verificarea trebuie să raporteze întotdeauna refuzul.
+
         cod = raspuns.strip().lower()
-
-        # AjaxSetIndex.php răspunde cu `nologin` dacă sesiunea portalului a
-        # expirat. În acest caz primul POST nu a salvat nimic, deci putem
-        # reautentifica și relua o singură dată în siguranță.
-        if cod == "nologin":
-            self._id_sesiune = None
-            await self.async_login()
-            raspuns = await self._cerere_web_text("AjaxSetIndex.php", parametri)
-            cod = raspuns.strip().lower()
-
         if cod == "ok":
             return cod
-        if cod == "nologin":
-            self._id_sesiune = None
-            raise EroareAutentificareEbloc("Sesiunea e-bloc.ro a expirat înainte de transmiterea indexului")
 
         mesaje = {
             "lock_sync": "Datele e-bloc.ro sunt în curs de actualizare. Reîncearcă în câteva secunde.",
@@ -757,7 +943,7 @@ class ClientApiEbloc:
         raise EroareRaspunsEbloc(
             mesaje.get(
                 cod,
-                f"Răspuns neașteptat la transmiterea indexului e-bloc.ro: {raspuns[:120]}",
+                "Răspuns neașteptat la transmiterea indexului e-bloc.ro. Verifică în portal dacă indexul a fost salvat înainte de a reîncerca.",
             )
         )
 
@@ -931,14 +1117,17 @@ class ClientFurnizorEbloc(ClientFurnizor):
         parti = str(id_cont or "").split("_", 1)
         if len(parti) != 2:
             raise EroareRaspunsEbloc("ID cont e-bloc.ro invalid pentru transmiterea indexului")
-        return await self.api.async_trimite_index(
-            parti[0],
-            parti[1],
-            luna,
-            str(id_contor),
-            str(nume_contor),
-            int(index_server),
-        )
+        try:
+            return await self.api.async_trimite_index(
+                parti[0],
+                parti[1],
+                luna,
+                str(id_contor),
+                str(nume_contor),
+                int(index_server),
+            )
+        except EroareAutentificareEbloc as err:
+            raise EroareAutentificare(str(err)) from err
 
     async def async_curata_sesiuni_vechi(self) -> dict[str, Any]:
         return await self.api.async_curata_sesiuni_vechi()
