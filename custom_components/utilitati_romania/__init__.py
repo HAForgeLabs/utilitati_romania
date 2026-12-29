@@ -17,6 +17,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
@@ -68,6 +69,8 @@ from .asocieri_distributie import (
 from .licentiere import async_salveaza_licenta_in_intrare, async_verifica_licenta
 from .dashboard_yellowgrid import descriere_panou_yellowgrid
 
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMENIU)
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -75,7 +78,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.8"
+_FRONTEND_VERSION = "1.19.9"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
