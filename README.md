@@ -63,7 +63,22 @@ Lista furnizorilor este în continuă extindere.
 
 ## Instalare
 
-### Instalare prin HACS
+### Instalare prin Marketplace (Home Assistant 2026.11+)
+
+[![Deschide Utilități România în Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=HAForgeLabs&repository=utilitati_romania&category=integration)
+
+1. Deschide Home Assistant și accesează **Settings → Marketplace** (Setări → Marketplace).
+2. Selectează **Add from link** (Adaugă prin link) și introdu:
+
+   `https://github.com/HAForgeLabs/utilitati_romania`
+
+3. Conectează contul GitHub dacă ți se solicită. Confirmă adăugarea repository-ului (categoria Integration, dacă este necesar).
+4. Deschide pagina integrării și selectează **Install**. Urmează instrucțiunile afișate.
+5. Dacă Home Assistant solicită o repornire, repornește-l. Apoi accesează **Settings → Devices & Services → Add Integration** și caută **Utilități România**.
+
+Dacă integrarea a fost deja instalată prin HACS, Marketplace preia instalarea la actualizarea Home Assistant; nu este necesară reinstalarea. După includerea în catalogul public, integrarea se va putea găsi direct și prin căutare.
+
+### Instalare prin HACS (Home Assistant 2026.10 și anterior)
 
 1. Deschide HACS
 2. Accesează `Integrations`
