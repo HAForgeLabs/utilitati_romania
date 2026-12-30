@@ -71,7 +71,7 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
         # Pentru acestea nu folosim sesiunea globala Home Assistant, deoarece doua
         # config entry-uri ale aceluiasi furnizor pot ajunge sa imparta acelasi
         # cookie jar si sa citeasca datele altui cont.
-        self._sesiune_dedicata = self.cheie_furnizor in {"apa_galati", "apa_alba", "eon", "deo", "retele_electrice", "premier_energy", "hidro_prahova"}
+        self._sesiune_dedicata = self.cheie_furnizor in {"apa_galati", "apa_alba", "eon", "deo", "retele_electrice", "premier_energy", "hidro_prahova", "apa_arad", "apa_brasov", "apa_oradea", "comprest", "polaris", "deer"}
         self.sesiune: ClientSession = (
             async_create_clientsession(
                 hass,
@@ -103,14 +103,14 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
         )
 
         clasa_furnizor = obtine_clasa_furnizor(self.cheie_furnizor)
-        optiuni_furnizor = {**intrare.data, **intrare.options}
+        optiuni_furnizor = {**intrare.data, **intrare.options, CONF_UTILIZATOR: intrare.data[CONF_UTILIZATOR], CONF_PAROLA: intrare.data[CONF_PAROLA]}
         if self.cheie_furnizor == "ebloc":
             self._ebloc_cookie_persistat = intrare.data.get(CONF_EBLOC_COOKIES, [])
             optiuni_furnizor[CONF_EBLOC_COOKIES] = self._ebloc_cookie_persistat
         self.client = clasa_furnizor(
             sesiune=self.sesiune,
-            utilizator=intrare.options.get(CONF_UTILIZATOR, intrare.data[CONF_UTILIZATOR]),
-            parola=intrare.options.get(CONF_PAROLA, intrare.data[CONF_PAROLA]),
+            utilizator=intrare.data[CONF_UTILIZATOR],
+            parola=intrare.data[CONF_PAROLA],
             optiuni=optiuni_furnizor,
         )
 
@@ -205,8 +205,12 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
                 self._task_actualizare_contor_retele = None
 
         inchidere = getattr(self.client, "async_inchide", None)
-        if callable(inchidere):
-            await inchidere()
+        try:
+            if callable(inchidere):
+                await inchidere()
+        finally:
+            if self._sesiune_dedicata and not self.sesiune.closed:
+                self.sesiune.detach()
 
 
     @staticmethod

@@ -13,7 +13,7 @@ from .const import CONF_FURNIZOR, DOMENIU, FURNIZOR_ADMIN_GLOBAL
 from .coordonator import CoordonatorUtilitatiRomania
 from .grupare_facturi import async_obtine_grupare_factura, async_seteaza_grupare_factura
 from .helpers_facturi_locatie import build_facturi_location_label, normalize_facturi_location_key
-from .licentiere import async_obtine_licenta_globala
+from .licentiere import async_seteaza_cod_licenta_temporar
 
 
 def _admin_device_info(entry: ConfigEntry) -> DeviceInfo:
@@ -128,11 +128,11 @@ async def async_setup_entry(
     async_add_entities(entitati)
 
 
-class TextCodLicentaNoua(RestoreEntity, TextEntity):
+class TextCodLicentaNoua(TextEntity):
     _attr_icon = "mdi:key-outline"
     _attr_native_min = 0
     _attr_native_max = 128
-    _attr_mode = "text"
+    _attr_mode = "password"
 
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
@@ -145,35 +145,12 @@ class TextCodLicentaNoua(RestoreEntity, TextEntity):
         self._attr_native_value = ""
 
 
-    def _alias_afisare_grupare(self, cont) -> str:
-        """Returnează denumirea afișată pentru rândul de grupare facturi.
-
-        Păstrăm cheile și entity_id-urile existente, dar evităm titlurile
-        identice în panoul de setări atunci când două locuri de consum au
-        aceeași adresă normalizată.
-        """
-        nume_cont = str(getattr(cont, "nume", "") or "").strip()
-
-        if self._furnizor == "hidroelectrica" and nume_cont:
-            return nume_cont
-
-        return build_facturi_location_label(cont)
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-
-        storage = await async_obtine_licenta_globala(self.hass)
-        storage_key = str(storage.get("cheie_licenta", "")).strip() if isinstance(storage, dict) else ""
-
-        last_state = await self.async_get_last_state()
-        if last_state and last_state.state not in (None, "unknown", "unavailable"):
-            self._attr_native_value = last_state.state
-        elif storage_key:
-            self._attr_native_value = storage_key
-
     async def async_set_value(self, value: str) -> None:
-        self._attr_native_value = value[: self._attr_native_max]
+        async_seteaza_cod_licenta_temporar(self.hass, self._entry.entry_id, value[:self._attr_native_max])
         self.async_write_ha_state()
+
+    async def async_will_remove_from_hass(self) -> None:
+        async_seteaza_cod_licenta_temporar(self.hass, self._entry.entry_id, "")
 
 
 class TextGrupareFacturi(RestoreEntity, TextEntity):

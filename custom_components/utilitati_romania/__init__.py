@@ -78,7 +78,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.9"
+_FRONTEND_VERSION = "1.19.10b1"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
@@ -1505,6 +1505,25 @@ async def _async_curata_intrare_apa_brasov(hass: HomeAssistant, entry: ConfigEnt
         except Exception:
             _LOGGER.debug("Nu am putut actualiza numele device-ului Apă Brașov", exc_info=True)
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Migrează o singură dată credențialele și identificatorii vechi."""
+    if entry.version != 1:
+        return False
+    if entry.minor_version >= 2:
+        return True
+    data = dict(entry.data)
+    options = dict(entry.options)
+    for key in ("utilizator", "parola"):
+        if key in options:
+            data[key] = options.pop(key)
+    hass.data.setdefault(DOMENIU, {})
+    snapshot = await _async_load_startup_snapshot(hass, entry.entry_id)
+    if snapshot is not None:
+        await _migrare_unique_ids(hass, entry, snapshot)
+    hass.config_entries.async_update_entry(entry, data=data, options=options, minor_version=2)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     pornire = time.monotonic()
     furnizor = str(entry.data.get(CONF_FURNIZOR) or "necunoscut")
@@ -1555,8 +1574,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         try:
             await coordonator.async_config_entry_first_refresh()
         except (Exception, asyncio.CancelledError):
-            if furnizor == "ebloc":
-                await coordonator.async_inchide()
+            await coordonator.async_inchide()
             raise
         if coordonator.data is not None:
             await _async_save_startup_snapshot(hass, entry.entry_id, coordonator.data)
@@ -1566,10 +1584,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # deoarece asta redenumește greșit grupul furnizorului și poate produce duplicate
     # în device registry după mai multe beta-uri.
     etapa = time.monotonic()
-    await _migrare_unique_ids(hass, entry, coordonator)
     if furnizor == "ppc":
         await _async_curata_device_uri_ppc(hass, entry)
-    await _async_normalize_retele_electrice_entity_ids(hass, entry)
     _log_temporar("[UR STARTUP DIAG] migrari entry=%s durata=%.3fs", entry.entry_id, time.monotonic() - etapa)
     hass.data[DOMENIU][entry.entry_id] = coordonator
     etapa = time.monotonic()
@@ -1591,8 +1607,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry.title,
         )
 
-    if entry.data.get(CONF_FURNIZOR) == "ebloc":
-        await _async_force_migrare_entity_ids_ebloc(hass, entry, coordonator)
     await _async_cleanup_admin_registry_links(hass)
 
     if pornire_din_cache:
@@ -1864,142 +1878,11 @@ def _migrare_senzori_nova(entry_id: str, data) -> dict[str, tuple[str, str]]:
 
 
 
-async def _async_normalize_retele_electrice_entity_ids(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-) -> None:
-    """Normalizează la lowercase entity_id-urile existente Rețele Electrice."""
-    if entry.data.get(CONF_FURNIZOR) != "retele_electrice":
-        return
-
-    registry = er.async_get(hass)
-    entries = list(er.async_entries_for_config_entry(registry, entry.entry_id))
-    occupied_ids = {item.entity_id for item in entries}
-
-    for entity_entry in entries:
-        if entity_entry.platform != DOMENIU:
-            continue
-        if "_retele_electrice_" not in str(entity_entry.unique_id or ""):
-            continue
-
-        desired_entity_id = entity_entry.entity_id.lower()
-        if desired_entity_id == entity_entry.entity_id:
-            continue
-        if desired_entity_id in occupied_ids:
-            _LOGGER.warning(
-                "Nu pot normaliza entity_id-ul Rețele Electrice %s deoarece %s există deja",
-                entity_entry.entity_id,
-                desired_entity_id,
-            )
-            continue
-
-        try:
-            registry.async_update_entity(
-                entity_entry.entity_id,
-                new_entity_id=desired_entity_id,
-            )
-            occupied_ids.discard(entity_entry.entity_id)
-            occupied_ids.add(desired_entity_id)
-        except Exception:
-            _LOGGER.debug(
-                "Nu am putut normaliza entity_id-ul Rețele Electrice %s",
-                entity_entry.entity_id,
-                exc_info=True,
-            )
-
-
-async def _async_force_migrare_entity_ids_ebloc(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    coordonator: CoordonatorUtilitatiRomania,
-) -> None:
-    """Forțează entity_id-urile e-bloc către naming-ul stabil nou.
-
-    Unique ID-urile au rămas stabile ca să păstrăm istoricul, dar entity_id-urile vechi
-    bazate pe nume/asociație trebuie redenumite automat.
-    """
-    data = coordonator.data
-    if not data:
-        return
-
-    from .sensor import SENZORI_CONT_EBLOC
-
-    registry = er.async_get(hass)
-    entries = list(er.async_entries_for_config_entry(registry, entry.entry_id))
-
-    def _entry_dupa_unique(unique_id: str):
-        for existing in entries:
-            if existing.platform == DOMENIU and existing.unique_id == unique_id:
-                return existing
-        return None
-
-    def _entity_id_existent(entity_id: str):
-        for existing in entries:
-            if existing.entity_id == entity_id:
-                return existing
-        return None
-
-    dorite: list[tuple[str, str, str]] = []
-
-    for cont in data.conturi:
-        alias = alias_loc_ebloc(cont.nume, cont.adresa, cont.id_cont, cont=cont)
-        slug = slug_loc_ebloc(cont.id_cont, alias, cont.adresa, cont=cont)
-
-        for descriere in SENZORI_CONT_EBLOC:
-            dorite.append(
-                (
-                    "sensor",
-                    f"{entry.entry_id}_ebloc_{cont.id_cont}_{descriere.key}",
-                    f"sensor.{slug}_{descriere.key}",
-                )
-            )
-
-        dorite.append(
-            (
-                "number",
-                f"{entry.entry_id}_ebloc_{cont.id_cont}_numar_persoane_setare",
-                f"number.{slug}_numar_persoane_setare",
-            )
-        )
-        dorite.append(
-            (
-                "button",
-                f"{entry.entry_id}_ebloc_{cont.id_cont}_trimite_numar_persoane",
-                f"button.{slug}_trimite_numar_persoane",
-            )
-        )
-
-    for domain, unique_id, entity_id_dorit in dorite:
-        entity_entry = _entry_dupa_unique(unique_id)
-        if entity_entry is None or entity_entry.domain != domain:
-            continue
-
-        if entity_entry.entity_id == entity_id_dorit:
-            continue
-
-        ocupat = _entity_id_existent(entity_id_dorit)
-        if ocupat is not None and ocupat.entity_id != entity_entry.entity_id:
-            # Dacă entitatea nouă există deja pentru alt unique_id, nu riscăm să stricăm registry-ul.
-            continue
-
-        try:
-            registry.async_update_entity(entity_entry.entity_id, new_entity_id=entity_id_dorit)
-        except Exception:
-            _LOGGER.debug(
-                "Nu am putut migra entity_id-ul e-bloc %s către %s",
-                entity_entry.entity_id,
-                entity_id_dorit,
-                exc_info=True,
-            )
-
-
-
 async def _migrare_unique_ids(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    coordonator: CoordonatorUtilitatiRomania,
+    data: InstantaneuFurnizor,
 ) -> None:
-    data = coordonator.data
     if not data:
         return
 
@@ -2022,69 +1905,20 @@ async def _migrare_unique_ids(
         return
 
     registry = er.async_get(hass)
-    if furnizor == "ebloc":
-        _cleanup_entitati_ebloc_scoase(registry, entry)
 
-    entities = getattr(registry, "entities", {})
-    entries = list(entities.values()) if hasattr(entities, "values") else []
-
-    def _find_by_unique(domain: str, unique_id: str):
-        for existing in entries:
-            if (
-                getattr(existing, "domain", None) == domain
-                and getattr(existing, "platform", None) == DOMENIU
-                and getattr(existing, "unique_id", None) == unique_id
-            ):
-                return existing
-        return None
-
-    def _find_by_entity_id(entity_id: str):
-        for existing in entries:
-            if getattr(existing, "entity_id", None) == entity_id:
-                return existing
-        return None
-
+    current_ids = {target[0] for target in mapping.values()}
     for entity_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity_entry.platform != DOMENIU or entity_entry.unique_id in current_ids:
+            continue
         mapped = mapping.get(entity_entry.unique_id)
         if not mapped:
             continue
 
-        new_unique_id, new_object_id = mapped
-        desired_entity_id = _safe_entity_id(entity_entry.domain, new_object_id)
-        existing_target = _find_by_unique(entity_entry.domain, new_unique_id)
-
-        if existing_target and existing_target.entity_id != entity_entry.entity_id:
-            if hasattr(registry, "async_remove"):
-                try:
-                    registry.async_remove(entity_entry.entity_id)
-                except Exception:
-                    pass
+        new_unique_id, _ = mapped
+        if new_unique_id == entity_entry.unique_id:
             continue
-
-        try:
-            kwargs = {}
-            if new_unique_id != entity_entry.unique_id:
-                kwargs["new_unique_id"] = new_unique_id
-            existing_entity_id = _find_by_entity_id(desired_entity_id)
-            if desired_entity_id != entity_entry.entity_id and not existing_entity_id:
-                kwargs["new_entity_id"] = desired_entity_id
-            if kwargs:
-                registry.async_update_entity(entity_entry.entity_id, **kwargs)
-        except Exception:
+        if registry.async_get_entity_id(entity_entry.domain, DOMENIU, new_unique_id):
+            _LOGGER.warning("Migrare unique ID omisă: identificatorul destinație există deja")
             continue
-
-    if furnizor == "deer":
-        seen: dict[str, str] = {}
-        for entity_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
-            if entity_entry.domain != "sensor":
-                continue
-            key = entity_entry.entity_id
-            if not key.startswith("sensor.deer_"):
-                continue
-            if key in seen and hasattr(registry, "async_remove"):
-                try:
-                    registry.async_remove(entity_entry.entity_id)
-                except Exception:
-                    pass
-            else:
-                seen[key] = entity_entry.entity_id
+        # Entity ID rămâne identic, inclusiv numele personalizat și istoricul.
+        registry.async_update_entity(entity_entry.entity_id, new_unique_id=new_unique_id)

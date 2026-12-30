@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.9";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.10b1";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {
@@ -3385,7 +3385,6 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     return {
       text: textEntity?.entity_id || "text.utilitati_romania_cod_licenta_noua",
       button: buttonEntity?.entity_id || "button.utilitati_romania_aplica_licenta",
-      currentCode: textEntity?.state && !["unknown", "unavailable"].includes(String(textEntity.state).toLowerCase()) ? textEntity.state : "",
     };
   }
 
@@ -3417,7 +3416,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
   _renderLicense() {
     const lic = this._licenseStates();
     const entities = this._licenseEntities();
-    const licenseValue = this._licenseDraft || entities.currentCode || "";
+    const licenseValue = this._licenseDraft || "";
     const licenseStatus = String(lic.status || "").toLowerCase();
     const licensePlan = String(lic.plan || "").toLowerCase();
     const active = licenseStatus === "active" || licenseStatus === "trial";
@@ -3455,10 +3454,10 @@ class UtilitatiRomaniaPanel extends HTMLElement {
       <section class="panel-card">
         <div class="card-head"><div><span class="eyebrow">actualizare</span><h2>Introdu licență nouă</h2></div></div>
         <div class="license-form">
-          <input id="license-input" type="text" autocomplete="off" placeholder="Cod licență" value="${this._escape(licenseValue)}">
+          <input id="license-input" type="password" autocomplete="off" placeholder="Cod licență" value="${this._escape(licenseValue)}">
           <button class="primary dark" data-apply-license ${action?.status === "busy" ? "disabled" : ""}>${action?.status === "busy" ? "Se verifică..." : "Aplică licența"}</button>
         </div>
-        <p class="license-hint">Câmpul poate afișa ultimul cod introdus pentru validare. Licența activă curentă este afișată mascat în secțiunea de mai sus.</p>
+        <p class="license-hint">Codul introdus este păstrat temporar, fără a fi afișat în entități. Licența activă curentă este afișată mascat în secțiunea de mai sus.</p>
         <div class="license-reload-box">
           <div>
             <h3>Verificare licență</h3>
@@ -5263,6 +5262,7 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         }
         const entities = this._licenseEntities();
         const beforeLicense = this._licenseStates();
+        this._licenseDraft = "";
         this._actions.set("license", { status: "busy", message: "" });
         this._render();
         try {

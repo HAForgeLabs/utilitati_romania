@@ -1121,7 +1121,8 @@ class ClientFurnizorHidroPrahova(ClientFurnizor):
 
     async def async_inchide(self) -> None:
         async with self._lock:
-            await self.sesiune.close()
+            if not self.sesiune.closed:
+                self.sesiune.detach()
 
     async def async_transmite_index(self, id_cont: str, index: int) -> None:
         async with self._lock:

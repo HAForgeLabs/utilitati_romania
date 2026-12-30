@@ -128,7 +128,6 @@ class ApiApaCanal:
         self._username: str | None = None
         self._password: str | None = None
         self._csrf_token: str | None = None
-        self._fallback_ssl_insecure = False
         self._session = self._create_session()
 
     def _create_session(self) -> requests.Session:
@@ -144,24 +143,7 @@ class ApiApaCanal:
         return bool(self._session.cookies.get("SAP_SESSIONID_APP_001"))
 
     def _request(self, metoda: str, url: str, **kwargs):
-        try:
-            return self._session.request(metoda, url, verify=certifi.where(), **kwargs)
-        except Exception as err:
-            mesaj = str(err).lower()
-            problema_ssl = (
-                "certificate problem" in mesaj
-                or "local issuer certificate" in mesaj
-                or "ssl certificate" in mesaj
-                or "curl: (60)" in mesaj
-            )
-            if not problema_ssl:
-                raise
-            if not self._fallback_ssl_insecure:
-                _LOGGER.debug(
-                    "Fallback SSL activat pentru Apă Canal Sibiu (verify=False)"
-                )
-                self._fallback_ssl_insecure = True
-            return self._session.request(metoda, url, verify=False, **kwargs)
+        return self._session.request(metoda, url, verify=certifi.where(), **kwargs)
 
     def _get_login_xsrf(self) -> str:
         headers = {

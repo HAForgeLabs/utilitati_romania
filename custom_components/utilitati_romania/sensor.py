@@ -291,7 +291,7 @@ class SenzorAdminLicenta(SenzorAdminBaza):
         info = info if isinstance(info, dict) else {}
 
         if self._key == "utilizator":
-            self._attr_native_value = str(storage.get("utilizator", "")).strip() or "-"
+            self._attr_native_value = "***" if storage.get("utilizator") else "-"
             return
 
         if self._key == "masked_key":
@@ -2688,7 +2688,7 @@ class SenzorContMyElectrica(EntitateUtilitatiRomania, SensorEntity):
         }
         if self.entity_description.key == 'date_client':
             client = raw.get('client_data') or {}
-            for cheie in ('ClientName', 'ClientType', 'Email', 'PhoneNumber', 'MobilePhoneNumber', 'TaxNumber'):
+            for cheie in ('ClientName', 'ClientType'):
                 if client.get(cheie) not in (None, ''):
                     attrs[cheie] = client.get(cheie)
         elif self.entity_description.key == 'date_contract':
@@ -2997,7 +2997,7 @@ class SenzorContEngie(EntitateUtilitatiRomania, SensorEntity):
         key = self.entity_description.key
         if key == "date_client":
             profil = raw.get("profil") or {}
-            for cheie in ("name", "firstName", "lastName", "email", "phone", "mobile", "clientId"):
+            for cheie in ("name", "firstName", "lastName", "clientId"):
                 if isinstance(profil, dict) and profil.get(cheie) not in (None, ""):
                     attrs[cheie] = profil.get(cheie)
         elif key == "date_contract":
@@ -4111,7 +4111,7 @@ class SenzorContComprest(EntitateUtilitatiRomania, SensorEntity):
         }
 
         raw = _date_brute_cont(cont)
-        for cheie in ("cod_client", "client_code", "nr_ctr_data", "tip", "email", "telefon"):
+        for cheie in ("cod_client", "client_code", "nr_ctr_data", "tip"):
             valoare = raw.get(cheie)
             if valoare not in (None, ""):
                 attrs[cheie] = valoare

@@ -47,15 +47,34 @@ Permite gestionarea facturilor, notificărilor și transmiterii indexului direct
 
 ## Furnizori suportați
 
-- E.ON
+- Apa Nova București
+- ApaRegio Gorj
+- Apă Alba (Apa CTTA)
+- Apă Brașov
+- Apă Canal Galați
+- Apă Canal Sibiu
+- Aquatim
+- Compania de Apă Arad
+- Compania de Apă Oradea
+- Comprest
+- Digi România
+- Distributie Energie Oltenia
+- Distribuție Energie Electrică România
+- e-bloc.ro
+- E.ON România
+- ENGIE România
+- Hidro Prahova
 - Hidroelectrica
 - myElectrica
-- Digi
-- Nova
-- Apă Canal Sibiu
-- e-bloc.ro
-- Orange Romania
-- DEER (Distributie Energie Electrica Romania SA)
+- Nova Power & Gas
+- Orange
+- Polaris
+- PPC Energie
+- Premier Energy
+- RER Vest
+- Retele Electrice Romania
+- RETIM
+- YellowGrid
 
 Lista furnizorilor este în continuă extindere.
 
@@ -145,7 +164,13 @@ Integrarea include:
 - trial gratuit 90 zile
 - licență lifetime
 
-După expirarea perioadei trial, integrarea continuă să funcționeze cu funcționalități limitate până la activarea unei licențe.
+După expirarea perioadei trial, actualizarea datelor de la furnizori este oprită până la activarea unei licențe valide. Configurările și istoricul existent nu sunt șterse.
+
+### Date transmise pentru validarea licenței
+
+Integrarea contactează prin HTTPS serverul de licențiere `https://license-api.marius-onitiu.workers.dev/v2/validate` la configurare, pornire sau actualizarea furnizorilor și la solicitarea manuală de verificare. Rezultatul este reutilizat local timp de 24 de ore, inclusiv după repornire. O cheie de licență nouă, introdusă explicit, poate fi validată imediat. Încercările eșuate sunt de asemenea limitate la una la 24 de ore pentru aceeași cheie.
+
+Se transmit numai: cheia de licență (sau `TRIAL`), identificatorul produsului, versiunea fingerprint-ului (2), hash-ul SHA-256 derivat din identificatorul persistent al instalării Home Assistant și hash-ul legacy SHA-256 derivat din directorul de configurare, numele locației și URL-urile Home Assistant, necesar pentru compatibilitate cu activările mai vechi. Nu se transmit username-ul sau parola furnizorului, facturile ori datele de consum. Cheia introdusă este ținută temporar în memorie până la aplicare (maximum cinci minute); cheia validată este stocată local pentru funcționarea licenței. Durata trialului rămâne 90 de zile.
 
 ---
 
@@ -184,6 +209,10 @@ Restul integrării, inclusiv:
 reprezintă contribuții proprii ale proiectului Utilități România.
 
 ---
+
+## Certificate TLS
+
+Pentru portalul Apă Canal Galați, integrarea completează lanțul TLS cu intermediarul public [Sectigo Public Server Authentication CA OV R36](https://crt.sh/?id=4267304698), conform [listei oficiale Sectigo](https://www.sectigo.com/knowledge-base/detail/Sectigo-Public-Intermediates-and-Roots). Verificarea numelui gazdei, valabilității și lanțului până la rădăcinile de încredere rămâne activă.
 
 ## Disclaimer
 

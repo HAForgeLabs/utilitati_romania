@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import ssl
+from functools import lru_cache
+from pathlib import Path
 from datetime import date, datetime
 from html import unescape
 import json
@@ -9,6 +13,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 import aiohttp
+import certifi
 
 from ..exceptions import EroareAutentificare, EroareConectare, EroareParsare
 from ..modele import ConsumUtilitate, ContUtilitate, FacturaUtilitate, InstantaneuFurnizor
@@ -32,10 +37,20 @@ USER_AGENT = (
     "Chrome/149.0.0.0 Safari/537.36"
 )
 
-# Portalul are uneori lanțul certificatului incomplet în mediul Home Assistant,
-# deși se deschide normal în browser. Dezactivăm verificarea strictă doar
-# pentru acest furnizor, ca să păstrăm restul sesiunii neschimbate.
-APA_GALATI_SSL_VERIFY = False
+@lru_cache(maxsize=1)
+def _context_ssl_apa_galati() -> ssl.SSLContext:
+    """Completează lanțul portalului cu CA intermediar public, nu cu certificatul leaf.
+
+    Sursa: https://www.sectigo.com/knowledge-base/detail/Sectigo-Public-Intermediates-and-Roots
+    https://crt.sh/?id=4267304698 (SHA-256 6542D176BED50F193C0CE297AE44ECD8A0A86BEC2EDE682769344059B4E78530).
+    """
+    context = ssl.create_default_context(cafile=certifi.where())
+    context.load_verify_locations(
+        cafile=str(Path(__file__).with_name("certificates") / "sectigo_ov_r36.pem")
+    )
+    # Intermediarul nu trebuie acceptat ca rădăcină de încredere.
+    context.verify_flags &= ~getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    return context
 
 # Scriptcase cere un script_case_init pentru fiecare aplicație deschisă. Valorile
 # nu identifică date personale; sunt folosite doar ca inițializare a paginii.
@@ -205,7 +220,7 @@ class ClientApiApaGalati:
             async with self._sesiune.get(
                 URL_FORM_LOGIN_SCRIPTCASE,
                 headers=self._headers(referer=URL_MENIU),
-                ssl=APA_GALATI_SSL_VERIFY,
+                ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as raspuns:
                 formular = await _citeste_text_raspuns(raspuns)
@@ -241,7 +256,7 @@ class ClientApiApaGalati:
                 url_action,
                 headers={**self._headers(referer=URL_FORM_LOGIN_SCRIPTCASE), "Content-Type": "application/x-www-form-urlencoded"},
                 data=campuri,
-                ssl=APA_GALATI_SSL_VERIFY,
+                ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as raspuns:
                 text = await _citeste_text_raspuns(raspuns)
@@ -279,7 +294,7 @@ class ClientApiApaGalati:
                 async with self._sesiune.get(
                         URL_LOGIN,
                         headers=self._headers(),
-                        ssl=APA_GALATI_SSL_VERIFY,
+                        ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                         timeout=aiohttp.ClientTimeout(total=30),
                     ) as raspuns:
                         pagina_login = await _citeste_text_raspuns(raspuns)
@@ -310,7 +325,7 @@ class ClientApiApaGalati:
                         URL_LOGIN,
                         headers={**self._headers(referer=URL_MENIU), "Content-Type": "application/x-www-form-urlencoded"},
                         data=bootstrap_data,
-                        ssl=APA_GALATI_SSL_VERIFY,
+                        ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                         timeout=aiohttp.ClientTimeout(total=30),
                     ) as raspuns:
                         pagina_login = await _citeste_text_raspuns(raspuns)
@@ -421,7 +436,7 @@ class ClientApiApaGalati:
                     },
                     data=data_finala,
                     allow_redirects=False,
-                    ssl=APA_GALATI_SSL_VERIFY,
+                    ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                     timeout=aiohttp.ClientTimeout(total=8),
                 ) as raspuns:
                     text_final = await _citeste_text_raspuns(raspuns)
@@ -475,7 +490,7 @@ class ClientApiApaGalati:
                 URL_LOGIN,
                 headers=self._headers(referer=URL_LOGIN, ajax=True),
                 data=payload,
-                ssl=APA_GALATI_SSL_VERIFY,
+                ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as raspuns:
                 text = await _citeste_text_raspuns(raspuns)
@@ -515,7 +530,7 @@ class ClientApiApaGalati:
             URL_MENIU,
             headers={**self._headers(referer=URL_LOGIN), "Content-Type": "application/x-www-form-urlencoded"},
             data=data,
-            ssl=APA_GALATI_SSL_VERIFY,
+            ssl=await asyncio.to_thread(_context_ssl_apa_galati),
             timeout=aiohttp.ClientTimeout(total=30),
         ) as raspuns:
             text = await _citeste_text_raspuns(raspuns)
@@ -553,7 +568,7 @@ class ClientApiApaGalati:
             async with self._sesiune.get(
                 url_form,
                 headers=self._headers(referer=URL_MENIU),
-                ssl=APA_GALATI_SSL_VERIFY,
+                ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as raspuns:
                 text = await _citeste_text_raspuns(raspuns)
@@ -594,7 +609,7 @@ class ClientApiApaGalati:
                 f"{URL_BAZA}/spc/",
                 headers={**self._headers(referer=URL_MENIU), "Content-Type": "application/x-www-form-urlencoded"},
                 data=data_spc,
-                ssl=APA_GALATI_SSL_VERIFY,
+                ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as raspuns:
                 text = await _citeste_text_raspuns(raspuns)
@@ -626,7 +641,7 @@ class ClientApiApaGalati:
                 url,
                 headers={**self._headers(referer=f"{URL_BAZA}/spc/"), "Content-Type": "application/x-www-form-urlencoded"},
                 data=data,
-                ssl=APA_GALATI_SSL_VERIFY,
+                ssl=await asyncio.to_thread(_context_ssl_apa_galati),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as raspuns:
                 text = await _citeste_text_raspuns(raspuns)
