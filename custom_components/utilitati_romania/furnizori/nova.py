@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from io import BytesIO
+import asyncio
 import hashlib
 import json
 import logging
@@ -934,7 +935,8 @@ class ClientApiNova:
                 if invoice_id:
                     try:
                         pdf_bytes = await self.async_download_invoice_pdf(invoice_id)
-                        detalii_pdf = _detalii_consum_din_pdf_nova(
+                        detalii_pdf = await asyncio.to_thread(
+                            _detalii_consum_din_pdf_nova,
                             pdf_bytes,
                             tip_serviciu=_normalizeaza_tip_serviciu(
                                 factura_reprezentativa.get("utilityType")

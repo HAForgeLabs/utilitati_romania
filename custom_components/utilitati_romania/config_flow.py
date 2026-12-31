@@ -174,6 +174,7 @@ def _eroare_formular_yellowgrid(client: Any, error: Exception) -> str:
 
 class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU):
     VERSION = 1
+    MINOR_VERSION = 2
 
     @staticmethod
     @callback
@@ -338,8 +339,9 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                         else:
                             return await self.async_step_selectare_contract_apa_canal()
                 elif self._furnizor == "apa_brasov":
+                    sesiune_brasov = _creeaza_sesiune_dedicata(self.hass)
                     client_apa_brasov = ClientFurnizorApaBrasov(
-                        sesiune=async_get_clientsession(self.hass),
+                        sesiune=sesiune_brasov,
                         utilizator=user_input[CONF_UTILIZATOR],
                         parola=user_input[CONF_PAROLA],
                         optiuni=user_input,
@@ -358,8 +360,10 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                             erori["base"] = "fara_contracte"
                         else:
                             return await self.async_step_selectare_contract_apa_brasov()
+                    finally:
+                        _elibereaza_sesiune_dedicata(sesiune_brasov)
                 else:
-                    sesiune_dedicata = self._furnizor in {"deo", "retele_electrice", "premier_energy", "apa_alba"}
+                    sesiune_dedicata = self._furnizor in {"deo", "retele_electrice", "premier_energy", "apa_alba", "apa_arad", "apa_brasov", "apa_oradea", "comprest", "polaris", "deer", "hidro_prahova", "apa_galati"}
                     sesiune = (
                         _creeaza_sesiune_dedicata(self.hass)
                         if sesiune_dedicata
@@ -925,7 +929,7 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
         self._ebloc_cookie_provizoriu = []
         if reauth:
             intrare = self._get_reauth_entry()
-            utilizator_existent = intrare.options.get(CONF_UTILIZATOR, intrare.data[CONF_UTILIZATOR])
+            utilizator_existent = intrare.data[CONF_UTILIZATOR]
             if str(user_input[CONF_UTILIZATOR]).strip().lower() != str(utilizator_existent).strip().lower():
                 return self.async_abort(reason="ebloc_cont_diferit")
             # Dacă actualizarea tocmai a cerut 2FA, folosim același context,
@@ -975,14 +979,6 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
         date = {**self._ebloc_date, CONF_EBLOC_COOKIES: cookies}
         if self._ebloc_reauth:
             intrare = self._get_reauth_entry()
-            # Opțiunile au prioritate față de data în coordonator. Dacă există
-            # credențiale salvate acolo, le sincronizăm cu autentificarea validă.
-            optiuni = dict(intrare.options)
-            for cheie in (CONF_UTILIZATOR, CONF_PAROLA):
-                if cheie in optiuni:
-                    optiuni[cheie] = date[cheie]
-            if optiuni != dict(intrare.options):
-                self.hass.config_entries.async_update_entry(intrare, options=optiuni)
             return self.async_update_reload_and_abort(intrare, data_updates=date)
         await self.async_set_unique_id(f"ebloc::{date[CONF_UTILIZATOR].lower()}")
         self._abort_if_unique_id_configured()
@@ -1433,7 +1429,7 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                         return await self._finalizeaza_reauth_digi()
 
             else:
-                sesiune_dedicata = self._furnizor in {"deo", "retele_electrice", "premier_energy", "apa_alba"}
+                sesiune_dedicata = self._furnizor in {"deo", "retele_electrice", "premier_energy", "apa_alba", "apa_arad", "apa_brasov", "apa_oradea", "comprest", "polaris", "deer", "hidro_prahova", "apa_galati"}
                 sesiune = (
                     _creeaza_sesiune_dedicata(self.hass)
                     if sesiune_dedicata
@@ -1499,11 +1495,9 @@ class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU)
                         _elibereaza_sesiune_dedicata(sesiune)
 
         utilizator_implicit = intrare.data.get(CONF_UTILIZATOR, "")
-        if self._furnizor == "ebloc":
-            utilizator_implicit = intrare.options.get(CONF_UTILIZATOR, utilizator_implicit)
         schema_items_reauth: dict[Any, Any] = {
             vol.Required(CONF_UTILIZATOR, default=utilizator_implicit): str,
-            vol.Required(CONF_PAROLA): str,
+            vol.Required(CONF_PAROLA): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
         }
         if self._furnizor == "ebloc":
             schema_items_reauth = {
@@ -1745,6 +1739,24 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         self._config_entry = config_entry
 
+    def _salveaza_optiunile(self, data: dict[str, Any]) -> ConfigFlowResult:
+        credentials = {
+            key: data.pop(key) for key in (CONF_UTILIZATOR, CONF_PAROLA) if key in data
+        }
+        options = {
+            k: v for k, v in self._config_entry.options.items()
+            if k not in (CONF_UTILIZATOR, CONF_PAROLA)
+        }
+        options.update(data)
+        changed = self.hass.config_entries.async_update_entry(
+            self._config_entry,
+            data={**self._config_entry.data, **credentials},
+            options=options,
+        )
+        if changed:
+            self.hass.config_entries.async_schedule_reload(self._config_entry.entry_id)
+        return self.async_create_entry(title="", data=options)
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         erori: dict[str, str] = {}
         rezultat_licenta = None
@@ -1790,7 +1802,7 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
                     dispozitiv_mobil = self._config_entry.options.get(CONF_MOBILE_NOTIFY_SERVICE)
                     if dispozitiv_mobil:
                         data[CONF_MOBILE_NOTIFY_SERVICE] = dispozitiv_mobil
-                    return self.async_create_entry(title="", data=data)
+                    return self._salveaza_optiunile(data)
 
                 data = {
                     CONF_UTILIZATOR: utilizator,
@@ -1833,13 +1845,12 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
                             ),
                         )
                     )
-                return self.async_create_entry(title="", data=data)
+                return self._salveaza_optiunile(data)
 
         if self._config_entry.data.get(CONF_FURNIZOR) == FURNIZOR_ADMIN_GLOBAL:
             licenta_globala = await async_obtine_licenta_globala(self.hass)
-            util_implicit = self._config_entry.options.get(
-                CONF_UTILIZATOR,
-                licenta_globala.get(CONF_UTILIZATOR, self._config_entry.data.get(CONF_UTILIZATOR, "")),
+            util_implicit = self._config_entry.data.get(
+                CONF_UTILIZATOR, licenta_globala.get(CONF_UTILIZATOR, ""),
             )
             cheie_implicita = str(licenta_globala.get(CONF_CHEIE_LICENTA) or self._config_entry.options.get(
                 CONF_CHEIE_LICENTA,
@@ -1855,14 +1866,8 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
                 description_placeholders=placeholders_licenta,
             )
 
-        util_implicit = self._config_entry.options.get(
-            CONF_UTILIZATOR,
-            self._config_entry.data.get(CONF_UTILIZATOR, ""),
-        )
-        parola_implicita = self._config_entry.options.get(
-            CONF_PAROLA,
-            self._config_entry.data.get(CONF_PAROLA, ""),
-        )
+        util_implicit = self._config_entry.data.get(CONF_UTILIZATOR, "")
+        parola_implicita = self._config_entry.data.get(CONF_PAROLA, "")
         licenta_globala = await async_obtine_licenta_globala(self.hass)
         cheie_implicita = str(licenta_globala.get(CONF_CHEIE_LICENTA) or self._config_entry.options.get(
             CONF_CHEIE_LICENTA,
@@ -1923,8 +1928,8 @@ class FluxOptiuniUtilitatiRomania(config_entries.OptionsFlow):
             try:
                 api = ClientApiMyElectrica(
                     async_get_clientsession(self.hass),
-                    self._config_entry.options.get(CONF_UTILIZATOR, self._config_entry.data.get(CONF_UTILIZATOR, "")),
-                    self._config_entry.options.get(CONF_PAROLA, self._config_entry.data.get(CONF_PAROLA, "")),
+                    self._config_entry.data.get(CONF_UTILIZATOR, ""),
+                    self._config_entry.data.get(CONF_PAROLA, ""),
                 )
                 if await api.async_login():
                     hierarchy_raw = await api.async_get_hierarchy()

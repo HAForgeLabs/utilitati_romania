@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.instance_id import async_get as async_obtine_id_instanta
 from uuid import UUID
 
@@ -43,13 +45,42 @@ CHEIE_STORAGE_LICENTA = f"{DOMENIU}_licenta"
 FUS_ORAR_LICENTA = ZoneInfo("Europe/Bucharest")
 
 
+# Introducerea unei chei nu trebuie să ajungă în state machine sau recorder.
+# Un singur slot, per intrare administrativă, consumat la apăsarea butonului.
+@callback
+def async_seteaza_cod_licenta_temporar(hass, entry_id: str, valoare: str) -> None:
+    pending = hass.data.setdefault(DOMENIU, {}).setdefault("_coduri_licenta_temporare", {})
+    if valoare.strip():
+        item = (valoare, datetime.now(UTC) + timedelta(minutes=5))
+        pending[entry_id] = item
+
+        @callback
+        def expire(_now):
+            if pending.get(entry_id) is item:
+                pending.pop(entry_id, None)
+
+        async_call_later(hass, 300, expire)
+    else:
+        pending.pop(entry_id, None)
+
+
+@callback
+def async_consuma_cod_licenta_temporar(hass, entry_id: str) -> str:
+    pending = hass.data.setdefault(DOMENIU, {}).setdefault("_coduri_licenta_temporare", {})
+    value = pending.pop(entry_id, None)
+    if value and datetime.now(UTC) < value[1]:
+        return value[0]
+    return ""
+
+
 def normalizeaza_cheia_licenta(cheie: str | None) -> str:
     """Normalizează codul de licență introdus de utilizator."""
     text = str(cheie or "").strip()
     for caracter in ("‐", "‑", "‒", "–", "—", "―"):
         text = text.replace(caracter, "-")
     text = "".join(text.split())
-    return text.upper() or "TRIAL"
+    normalized = text.upper() or "TRIAL"
+    return "TRIAL" if normalized in {"TRIAL_90D", "TRIAL-90D"} else normalized
 
 
 @dataclass(slots=True)
@@ -64,6 +95,7 @@ class RezultatLicenta:
     username: str | None = None
     creata_la: str | None = None
     context_expirare: str | None = None
+    cheie_context: str | None = None
 
     def ca_dict(self) -> dict[str, Any]:
         return {
@@ -112,9 +144,7 @@ async def async_salveaza_licenta_globala(
 ) -> None:
     store = Store[dict[str, Any]](hass, VERSIUNE_STORAGE_LICENTA, CHEIE_STORAGE_LICENTA)
 
-    utilizator_final = str(
-        (rezultat.username if rezultat and rezultat.username else utilizator) or ""
-    ).strip()
+    utilizator_final = str(utilizator or "").strip()
 
     payload: dict[str, Any] = {
         CONF_CHEIE_LICENTA: normalizeaza_cheia_licenta(cheie_licenta),
@@ -145,9 +175,9 @@ async def async_obtine_context_licenta(
 
     entry_utilizator = ""
     entry_cheie = ""
-    if intrare is not None and _entry_is_admin(intrare):
+    if intrare is not None:
         entry_utilizator = str(
-            intrare.options.get(CONF_UTILIZATOR, intrare.data.get(CONF_UTILIZATOR, ""))
+            intrare.data.get(CONF_UTILIZATOR, "")
         ).strip()
         entry_cheie = normalizeaza_cheia_licenta(
             intrare.options.get(CONF_CHEIE_LICENTA, intrare.data.get(CONF_CHEIE_LICENTA, ""))
@@ -172,10 +202,100 @@ def _date_licenta_din_storage_sunt_pentru_contextul_curent(
     return cheie_ok and utilizator_stocat == str(utilizator).strip()
 
 
+def _rezultat_din_dict(info: dict[str, Any]) -> RezultatLicenta:
+    rezultat = RezultatLicenta(
+        valida=bool(info.get("valid")), status=info.get("status", LICENTA_STATUS_NECUNOSCUT),
+        plan=info.get("plan"), expira_la=info.get("expires_at"),
+        mesaj=info.get("message"), verificata_la=info.get("checked_at"),
+        eroare_conectare=bool(info.get("connection_error")),
+        creata_la=info.get("created_at"), context_expirare=info.get("expiry_scope"),
+    )
+    if rezultat.valida and rezultat.expira_la:
+        try:
+            expira = datetime.fromisoformat(rezultat.expira_la.replace("Z", "+00:00"))
+            if datetime.now(UTC) >= expira:
+                return replace(rezultat, valida=False, status=LICENTA_STATUS_EXPIRATA,
+                               mesaj="Licența a expirat.")
+        except (ValueError, TypeError):
+            return replace(rezultat, valida=False, status=LICENTA_STATUS_NECUNOSCUT,
+                           mesaj="Dată de expirare invalidă.")
+    return rezultat
+
+
+def _verificat_recent(timestamp: str | None) -> bool:
+    try:
+        dt = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+        return timedelta(0) <= datetime.now(UTC) - dt < timedelta(days=1)
+    except (ValueError, TypeError):
+        return False
+
+
 async def async_valideaza_licenta(
+    hass: HomeAssistant, cheie_licenta: str, utilizator: str,
+) -> RezultatLicenta:
+    """Maximum o solicitare pentru fiecare cheie în 24h, inclusiv după restart.
+
+    Schimbarea explicită a cheii poate fi validată imediat. Username-ul rămâne
+    numai pentru compatibilitatea datelor locale, niciodată în cererea HTTP.
+    """
+    cheie = normalizeaza_cheia_licenta(cheie_licenta)
+    digest = hashlib.sha256(cheie.encode()).hexdigest()
+    runtime = hass.data.setdefault(DOMENIU, {})
+    lock = runtime.setdefault("_licenta_verificare_lock", asyncio.Lock())
+    async with lock:
+        store = Store[dict[str, Any]](hass, 1, f"{CHEIE_STORAGE_LICENTA}_verificari")
+        saved = await store.async_load() or {}
+        records = {k: v for k, v in saved.items()
+                   if isinstance(v, dict) and _verificat_recent(v.get("attempted_at"))}
+        if digest in records:
+            return _rezultat_din_dict(records[digest]["result"])
+
+        # Preluăm ultima validare a versiunii stabile, fără resetarea intervalului.
+        global_data = await async_obtine_licenta_globala(hass)
+        previous = global_data.get(DATE_VERIFICARE_LICENTA)
+        if (global_data.get(CONF_CHEIE_LICENTA)
+                and normalizeaza_cheia_licenta(global_data[CONF_CHEIE_LICENTA]) == cheie
+                and isinstance(previous, dict)
+                and _verificat_recent(previous.get("checked_at"))):
+            rezultat = _rezultat_din_dict(previous)
+            records[digest] = {"attempted_at": previous["checked_at"], "result": rezultat.ca_dict()}
+            await store.async_save(records)
+            return rezultat
+
+        attempted = _acum_utc_iso()
+        # Persistăm înainte de accesul la rețea, pentru a limita și încercările
+        # întrerupte la restart. Cache-ul de grație existent rămâne separat.
+        pending = RezultatLicenta(False, LICENTA_STATUS_NECUNOSCUT,
+                                 mesaj="Validare întreruptă.", verificata_la=attempted,
+                                 eroare_conectare=True)
+        records[digest] = {"attempted_at": attempted, "result": pending.ca_dict()}
+        await store.async_save(records)
+        rezultat = await _async_valideaza_licenta_remote(hass, cheie)
+        # Nu extindem un trial existent dacă vechiul context local expiră mai devreme.
+        if (cheie in {"TRIAL", "TRIAL_90D", "TRIAL-90D"}
+                and global_data.get(CONF_CHEIE_LICENTA)
+                and normalizeaza_cheia_licenta(global_data[CONF_CHEIE_LICENTA]) == cheie
+                and isinstance(previous, dict) and previous.get("expires_at") and rezultat.valida
+                and rezultat.expira_la):
+            try:
+                old_expiry = datetime.fromisoformat(previous["expires_at"].replace("Z", "+00:00"))
+                new_expiry = datetime.fromisoformat(rezultat.expira_la.replace("Z", "+00:00"))
+                if old_expiry < new_expiry:
+                    rezultat = replace(rezultat, expira_la=previous["expires_at"],
+                                       creata_la=previous.get("created_at"),
+                                       mesaj="Perioada trial existentă a fost păstrată.")
+                    rezultat = _rezultat_din_dict(rezultat.ca_dict())
+            except (TypeError, ValueError):
+                pass
+        rezultat = _rezultat_din_dict(rezultat.ca_dict())
+        records[digest]["result"] = rezultat.ca_dict()
+        await store.async_save(records)
+        return rezultat
+
+
+async def _async_valideaza_licenta_remote(
     hass: HomeAssistant,
     cheie_licenta: str,
-    utilizator: str,
 ) -> RezultatLicenta:
     try:
         fingerprint = await async_construieste_fingerprint_instanta(hass)
@@ -194,7 +314,6 @@ async def async_valideaza_licenta(
         "legacy_fingerprint": construieste_fingerprint_vechi(hass),
         "fingerprint_version": 2,
         "product": DOMENIU,
-        "username": utilizator,
     }
 
     try:
@@ -202,6 +321,8 @@ async def async_valideaza_licenta(
             if raspuns.status >= 500 or raspuns.status == 404:
                 raise ValueError("Serverul de licențiere este temporar indisponibil")
             data = await raspuns.json(content_type=None)
+            if not isinstance(data, dict):
+                raise ValueError("Răspuns de licențiere invalid")
 
             return RezultatLicenta(
                 valida=bool(data.get("valid", False)),
@@ -211,7 +332,6 @@ async def async_valideaza_licenta(
                 mesaj=data.get("message") or data.get("error"),
                 verificata_la=_acum_utc_iso(),
                 eroare_conectare=False,
-                username=str(data.get("username") or "").strip() or None,
                 creata_la=data.get("created_at"),
                 context_expirare=data.get("expiry_scope"),
             )
@@ -289,25 +409,12 @@ async def async_verifica_licenta(
         utilizator, cheie, storage = await async_obtine_context_licenta(hass, intrare=intrare)
 
     rezultat = await async_valideaza_licenta(hass, cheie, utilizator)
+    rezultat.cheie_context = cheie
 
     if rezultat.valida:
         return rezultat
 
     if rezultat.eroare_conectare:
-        cache = extrage_date_licenta_stocate(intrare) if intrare is not None else {}
-        if se_poate_folosi_licenta_din_cache(cache):
-            return RezultatLicenta(
-                valida=True,
-                status=cache.get("status", LICENTA_STATUS_NECUNOSCUT),
-                plan=cache.get("plan"),
-                expira_la=cache.get("expires_at"),
-                mesaj=cache.get("message"),
-                verificata_la=cache.get("checked_at"),
-                username=cache.get("username"),
-                creata_la=cache.get("created_at"),
-                context_expirare=cache.get("expiry_scope"),
-            )
-
         cache_global = storage.get(DATE_VERIFICARE_LICENTA) if isinstance(storage, dict) else {}
         if (
             isinstance(cache_global, dict)
@@ -321,9 +428,9 @@ async def async_verifica_licenta(
                 expira_la=cache_global.get("expires_at"),
                 mesaj=cache_global.get("message"),
                 verificata_la=cache_global.get("checked_at"),
-                username=cache_global.get("username"),
                 creata_la=cache_global.get("created_at"),
                 context_expirare=cache_global.get("expiry_scope"),
+                cheie_context=cheie,
             )
 
     return rezultat
@@ -393,6 +500,8 @@ async def async_salveaza_licenta_in_intrare(
     rezultat: RezultatLicenta,
 ) -> None:
     utilizator, cheie, _storage = await async_obtine_context_licenta(hass, intrare=intrare)
+    if rezultat.cheie_context is not None and rezultat.cheie_context != cheie:
+        return
     await async_salveaza_licenta_globala(hass, cheie, utilizator, rezultat)
     hass.config_entries.async_update_entry(
         intrare,

@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-import ssl
 import time
 from datetime import datetime
 from typing import Any
@@ -60,10 +59,6 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-# SSL bypass — serverul SEW Hidroelectrica are certificat problematic
-_SSL_CTX = ssl.create_default_context()
-_SSL_CTX.check_hostname = False
-_SSL_CTX.verify_mode = ssl.CERT_NONE
 
 
 class EroareApiHidroelectrica(Exception):
@@ -307,7 +302,7 @@ class ClientApiHidroelectrica:
                 json=payload,
                 headers=headers,
                 timeout=self._timeout,
-                ssl=_SSL_CTX,
+                ssl=True,
             ) as resp:
                 if resp.status == 200:
                     return await resp.json(content_type=None)
@@ -354,7 +349,7 @@ class ClientApiHidroelectrica:
                 json=payload,
                 headers=self._build_auth_headers(),
                 timeout=self._timeout,
-                ssl=_SSL_CTX,
+                ssl=True,
             ) as resp:
                 text = await resp.text()
 
@@ -395,7 +390,7 @@ class ClientApiHidroelectrica:
                 json=payload,
                 headers=self._build_auth_headers(),
                 timeout=self._timeout,
-                ssl=_SSL_CTX,
+                ssl=True,
             ) as resp:
                 text = await resp.text()
                 if resp.status == 200:

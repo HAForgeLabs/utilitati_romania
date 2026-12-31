@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.9";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.10";
 
 class UtilitatiRomaniaFacturiCard extends HTMLElement {
   setConfig(config) {
@@ -1953,7 +1953,6 @@ _buildProviderRefreshButton(provider) {
       user: userEntity?.state || null,
       message: messageEntity?.state || null,
       inputEntityId: inputEntity?.entity_id || null,
-      inputValue: inputEntity?.state || "",
       applyButtonEntityId: applyButtonEntity?.entity_id || null,
     };
   }
@@ -1974,7 +1973,6 @@ _buildProviderRefreshButton(provider) {
 
     this._licenseInputEntityId = data.inputEntityId;
     this._licenseApplyEntityId = data.applyButtonEntityId;
-    if (!this._licenseInputValue) this._licenseInputValue = data.inputValue || "";
 
     const action = data.applyButtonEntityId ? this._getActionState("license", data.applyButtonEntityId) : { status: "idle", message: "" };
     const statusText = data.status || "—";
@@ -2013,7 +2011,7 @@ _buildProviderRefreshButton(provider) {
                       <div class="license-inline-editor">
                         <input
                           class="license-input"
-                          type="text"
+                          type="password"
                           spellcheck="false"
                           autocomplete="off"
                           placeholder="Introduceți codul licenței"
@@ -2207,6 +2205,7 @@ _buildProviderRefreshButton(provider) {
         const value = String(this._licenseInputValue || "").trim();
         if (!value || !this._licenseInputEntityId || !this._licenseApplyEntityId) return;
 
+        this._licenseInputValue = "";
         this._setActionState("license", this._licenseApplyEntityId, { status: "sending", message: "" });
         this._render();
 

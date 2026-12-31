@@ -22,6 +22,7 @@ from .licentiere import (
     async_obtine_context_licenta,
     async_salveaza_licenta_globala,
     async_valideaza_licenta,
+    async_consuma_cod_licenta_temporar,
     normalizeaza_cheia_licenta,
 )
 from .hidro_device import alias_loc_consum, info_device_hidro, slug_loc_consum
@@ -254,12 +255,6 @@ def _engie_date_tehnice_index(raw_or_cont, cont=None) -> tuple[str, str, str]:
 def _engie_are_date_tehnice_index(raw_or_cont, cont=None) -> bool:
     poc, division, installation = _engie_date_tehnice_index(raw_or_cont, cont)
     return bool(poc and division and installation)
-def _admin_license_text_entity_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
-    registry = er.async_get(hass)
-    unique_id = f"{entry.entry_id}_admin_cod_licenta_noua"
-    return registry.async_get_entity_id("text", DOMENIU, unique_id)
-
-
 async def _async_actualizeaza_senzorii_licentei(hass: HomeAssistant) -> None:
     async_dispatcher_send(hass, SIGNAL_LICENTA_ACTUALIZATA)
 
@@ -438,14 +433,10 @@ class ButonAplicaLicenta(ButtonEntity):
         self._attr_entity_category = EntityCategory.CONFIG
 
     async def async_press(self) -> None:
-        text_entity_id = _admin_license_text_entity_id(self.hass, self._entry)
-        if not text_entity_id:
-            raise HomeAssistantError("Nu am găsit câmpul text pentru introducerea licenței.")
-
-        stare = self.hass.states.get(text_entity_id)
-        cod = normalizeaza_cheia_licenta(stare.state if stare else "")
-        if not cod:
+        valoare = async_consuma_cod_licenta_temporar(self.hass, self._entry.entry_id)
+        if not valoare:
             raise HomeAssistantError("Introdu mai întâi un cod de licență nou.")
+        cod = normalizeaza_cheia_licenta(valoare)
 
         utilizator, _cheie_curenta, _storage = await async_obtine_context_licenta(self.hass, intrare=self._entry)
         if not utilizator:
@@ -466,20 +457,12 @@ class ButonAplicaLicenta(ButtonEntity):
 
         await async_salveaza_licenta_globala(self.hass, cod, utilizator, rezultat)
 
-        await self.hass.services.async_call(
-            "text",
-            "set_value",
-            {"entity_id": text_entity_id, "value": cod},
-            blocking=True,
-        )
-
         await _async_actualizeaza_senzorii_licentei(self.hass)
 
         persistent_notification.async_create(
             self.hass,
             (
                 "Licența a fost actualizată cu succes.\n\n"
-                f"- Utilizator: **{utilizator}**\n"
                 f"- Plan: **{rezultat.plan or '-'}**\n"
                 f"- Expiră la: **{rezultat.expira_la or '-'}**\n\n"
                 "Senzorii de licență au fost actualizați fără reîncărcarea automată a furnizorilor. "
@@ -822,7 +805,8 @@ class ButonTrimiteIndexMyElectrica(EntitateUtilitatiRomania, ButtonEntity):
         if errors:
             mesaj = "; ".join(str(item.get("errorMessage") or item) for item in errors)
             raise ValueError(mesaj)
-        self.hass.components.persistent_notification.create(
+        persistent_notification.async_create(
+            self.hass,
             f"Indexul a fost transmis cu succes pentru {alias_loc_myelectrica(self.cont.nume, self.cont.adresa, self.cont.id_cont)}.",
             title="myElectrica",
         )
