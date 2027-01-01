@@ -1,5 +1,6 @@
 """Offline regression checks for the second review. No provider writes."""
 import ast
+import json
 import re
 import types
 import unittest
@@ -114,5 +115,36 @@ class Review2(unittest.IsolatedAsyncioTestCase):
             calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="ZoneInfo"]
             self.assertEqual(len(calls),1)
             self.assertTrue(any(isinstance(n,ast.Assign) and n.value is calls[0] for n in tree.body))
-        for file in ("manifest.json","__init__.py","www/utilitati-romania-panel.js","www/utilitati_romania-card.js"):
-            self.assertIn("1.19.11b1",(ROOT/file).read_text())
+        version = json.loads((ROOT / "manifest.json").read_text())["version"]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+(?:b\d+)?$")
+        for file, constant in (
+            ("__init__.py", "_FRONTEND_VERSION"),
+            ("www/utilitati-romania-panel.js", "UTILITATI_ROMANIA_FRONTEND_VERSION"),
+            ("www/utilitati_romania-card.js", "UTILITATI_ROMANIA_FRONTEND_VERSION"),
+        ):
+            match = re.search(rf'\b{constant}\s*=\s*"([^"]+)"', (ROOT / file).read_text())
+            self.assertIsNotNone(match, file)
+            self.assertEqual(match.group(1), version, file)
+
+    def test_translation_references_preserve_runtime_romanian(self):
+        strings = json.loads((ROOT / "strings.json").read_text())
+        romanian = json.loads((ROOT / "translations/ro.json").read_text())
+        english = json.loads((ROOT / "translations/en.json").read_text())
+        prefix = "[%key:component::utilitati_romania::"
+
+        def resolve(value, visited=()):
+            if isinstance(value, dict):
+                return {key: resolve(item, visited) for key, item in value.items()}
+            if isinstance(value, str) and value.startswith(prefix):
+                self.assertTrue(value.endswith("%]"))
+                path = tuple(value[len(prefix):-2].split("::"))
+                self.assertNotIn(path, visited, "Circular translation reference")
+                target = strings
+                for key in path:
+                    target = target[key]
+                return resolve(target, (*visited, path))
+            return value
+
+        self.assertEqual(resolve(strings), romanian)
+        for runtime in (romanian, english):
+            self.assertNotIn("[%key:", json.dumps(runtime, ensure_ascii=False))

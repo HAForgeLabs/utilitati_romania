@@ -11,19 +11,19 @@
       "credentiale_furnizor": {
         "title": "Conectare {furnizor}",
         "data": {
-          "utilizator": "Utilizator / email",
-          "parola": "Parolă",
+          "utilizator": "[%key:component::utilitati_romania::config::step::admin_bootstrap::data::utilizator%]",
+          "parola": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::parola%]",
           "interval_actualizare": "Interval actualizare (ore)",
           "digi_history_limit": "Număr facturi istorice per adresă",
-          "yellowgrid_country_code": "Cod tara YellowGrid",
+          "yellowgrid_country_code": "[%key:component::utilitati_romania::config::step::confirmare_reautentificare::data::yellowgrid_country_code%]",
           "yellowgrid_interval_minutes": "Interval YellowGrid (minute)"
         }
       },
       "confirmare_reautentificare": {
         "title": "Reconectare {furnizor}",
         "data": {
-          "utilizator": "Utilizator / email",
-          "parola": "Parolă",
+          "utilizator": "[%key:component::utilitati_romania::config::step::admin_bootstrap::data::utilizator%]",
+          "parola": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::parola%]",
           "yellowgrid_country_code": "Cod tara YellowGrid"
         }
       },
@@ -50,20 +50,20 @@
       "digi_selectare_cont": {
         "title": "Selectare cont Digi",
         "data": {
-          "digi_selected_account_id": "Cont"
+          "digi_selected_account_id": "[%key:component::utilitati_romania::config::step::digi_reauth_selectare_cont::data::digi_selected_account_id%]"
         }
       },
       "digi_reauth_metoda_2fa": {
         "title": "Metodă verificare Digi",
         "data": {
-          "digi_2fa_method": "Metodă 2FA",
-          "digi_2fa_target": "Număr pentru SMS"
+          "digi_2fa_method": "[%key:component::utilitati_romania::config::step::digi_metoda_2fa::data::digi_2fa_method%]",
+          "digi_2fa_target": "[%key:component::utilitati_romania::config::step::digi_metoda_2fa::data::digi_2fa_target%]"
         }
       },
       "digi_reauth_cod_2fa": {
         "title": "Cod verificare Digi",
         "data": {
-          "cod_2fa": "Cod 2FA"
+          "cod_2fa": "[%key:component::utilitati_romania::config::step::digi_cod_2fa::data::cod_2fa%]"
         }
       },
       "digi_reauth_selectare_cont": {
@@ -74,9 +74,9 @@
       },
       "selectare_contract_apa_canal": {
         "title": "Selectare contract Apă Canal Sibiu",
-        "description": "Alege locul de consum pe care vrei să îl configurezi.",
+        "description": "[%key:component::utilitati_romania::config::step::selectare_contract_apa_brasov::description%]",
         "data": {
-          "contract_apa_canal": "Contract / adresă"
+          "contract_apa_canal": "[%key:component::utilitati_romania::config::step::selectare_contract_apa_brasov::data::contract_apa_brasov%]"
         }
       },
       "selectare_contract_apa_brasov": {
@@ -88,10 +88,10 @@
       },
       "admin_global": {
         "title": "Administrare integrare",
-        "description": "Configurează licența globală pentru întreaga integrare.",
+        "description": "[%key:component::utilitati_romania::config::step::admin_bootstrap::description%]",
         "data": {
-          "utilizator": "Utilizator / email",
-          "cheie_licenta": "Cheie licență"
+          "utilizator": "[%key:component::utilitati_romania::config::step::admin_bootstrap::data::utilizator%]",
+          "cheie_licenta": "[%key:component::utilitati_romania::config::step::user::data::cheie_licenta%]"
         }
       },
       "admin_bootstrap": {
@@ -99,7 +99,7 @@
         "description": "Configurează licența globală pentru întreaga integrare.",
         "data": {
           "utilizator": "Utilizator / email",
-          "cheie_licenta": "Cheie licență"
+          "cheie_licenta": "[%key:component::utilitati_romania::config::step::user::data::cheie_licenta%]"
         }
       },
       "selectare_puncte_myelectrica": {
@@ -111,25 +111,25 @@
       },
       "eon_cod_email_reauth": {
         "title": "Cod de verificare E.ON",
-        "description": "Introdu codul primit pe email la {destinatar}.",
+        "description": "[%key:component::utilitati_romania::config::step::eon_cod_email::description%]",
         "data": {
-          "cod_email": "Cod email"
+          "cod_email": "[%key:component::utilitati_romania::config::step::eon_cod_email::data::cod_email%]"
         }
       },
       "credentiale_yellowgrid": {
         "title": "Conectare YellowGrid",
         "description": "Introdu numărul de telefon în format 07xxxxxxxx. Prefixul țării este configurat automat.",
         "data": {
-          "utilizator": "Număr telefon (07xxxxxxxx)",
-          "parola": "Parolă",
-          "yellowgrid_interval_minutes": "Interval actualizare (minute)"
+          "utilizator": "[%key:component::utilitati_romania::config::step::confirmare_reautentificare_yellowgrid::data::utilizator%]",
+          "parola": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::parola%]",
+          "yellowgrid_interval_minutes": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::yellowgrid_interval_minutes%]"
         }
       },
       "confirmare_reautentificare_yellowgrid": {
         "title": "Reconectare YellowGrid",
         "data": {
           "utilizator": "Număr telefon (07xxxxxxxx)",
-          "parola": "Parolă"
+          "parola": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::parola%]"
         }
       },
       "conectare_yellowgrid": {
@@ -146,10 +146,10 @@
       },
       "reconectare_yellowgrid": {
         "title": "Reconectare YellowGrid",
-        "description": "Telefonul se transmite in format 07xxxxxxxx, iar codul tarii este 004. Daca apare o eroare, verifica fisierul utilitati_romania_yellowgrid_diagnostic.json din /config; nu este necesara repornirea pentru o noua incercare.",
+        "description": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::description%]",
         "data": {
-          "yellowgrid_telefon": "Număr de telefon (07xxxxxxxx)",
-          "parola": "Parolă"
+          "yellowgrid_telefon": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::yellowgrid_telefon%]",
+          "parola": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::parola%]"
         }
       },
       "ebloc_cod_2fa": {
@@ -202,33 +202,33 @@
       "init": {
         "title": "Opțiuni",
         "data": {
-          "interval_actualizare": "Interval actualizare (ore)",
-          "utilizator": "Utilizator / email",
-          "parola": "Parolă",
-          "cheie_licenta": "Cheie licență",
-          "digi_history_limit": "Număr facturi istorice per adresă",
+          "interval_actualizare": "[%key:component::utilitati_romania::config::step::credentiale_furnizor::data::interval_actualizare%]",
+          "utilizator": "[%key:component::utilitati_romania::config::step::admin_bootstrap::data::utilizator%]",
+          "parola": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::parola%]",
+          "cheie_licenta": "[%key:component::utilitati_romania::config::step::user::data::cheie_licenta%]",
+          "digi_history_limit": "[%key:component::utilitati_romania::config::step::credentiale_furnizor::data::digi_history_limit%]",
           "retele_interval_date_instantanee": "Interval actualizare automata contor (ore, 0 = dezactivat)",
-          "puncte_consum_selectate": "Puncte de consum",
-          "yellowgrid_country_code": "Cod tara YellowGrid",
-          "yellowgrid_interval_minutes": "Interval YellowGrid (minute)"
+          "puncte_consum_selectate": "[%key:component::utilitati_romania::config::step::selectare_puncte_myelectrica::data::puncte_consum_selectate%]",
+          "yellowgrid_country_code": "[%key:component::utilitati_romania::config::step::confirmare_reautentificare::data::yellowgrid_country_code%]",
+          "yellowgrid_interval_minutes": "[%key:component::utilitati_romania::config::step::credentiale_furnizor::data::yellowgrid_interval_minutes%]"
         }
       },
       "yellowgrid": {
         "title": "Opțiuni YellowGrid",
         "data": {
-          "parola": "Parolă",
-          "cheie_licenta": "Cheie licență",
-          "yellowgrid_interval_minutes": "Interval actualizare (minute)",
-          "yellowgrid_telefon": "Număr de telefon (07xxxxxxxx)"
+          "parola": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::parola%]",
+          "cheie_licenta": "[%key:component::utilitati_romania::config::step::user::data::cheie_licenta%]",
+          "yellowgrid_interval_minutes": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::yellowgrid_interval_minutes%]",
+          "yellowgrid_telefon": "[%key:component::utilitati_romania::config::step::conectare_yellowgrid::data::yellowgrid_telefon%]"
         }
       }
     },
     "error": {
-      "licenta_invalida": "Licența nu este validă pentru această integrare.",
-      "licenta_expirata": "Licența a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Introdu o licență validă.",
-      "licenta_trial_expirata": "Perioada TRIAL a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Introdu o licență validă.",
-      "licenta_trial_instalare_expirata": "Perioada TRIAL asociată identificatorului acestei instalări a expirat. Data acordării: {data_creare}. Data expirării: {data_expirare}. Dacă nu ai beneficiat de TRIAL, contactează contact@haforgelabs.ro.",
-      "yellowgrid_numar_invalid": "Numărul trebuie să fie de forma 07xxxxxxxx (10 cifre)."
+      "licenta_invalida": "[%key:component::utilitati_romania::config::error::licenta_invalida%]",
+      "licenta_expirata": "[%key:component::utilitati_romania::config::error::licenta_expirata%]",
+      "licenta_trial_expirata": "[%key:component::utilitati_romania::config::error::licenta_trial_expirata%]",
+      "licenta_trial_instalare_expirata": "[%key:component::utilitati_romania::config::error::licenta_trial_instalare_expirata%]",
+      "yellowgrid_numar_invalid": "[%key:component::utilitati_romania::config::error::yellowgrid_numar_invalid%]"
     }
   }
 }
