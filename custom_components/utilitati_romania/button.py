@@ -1294,10 +1294,14 @@ class ButonTrimiteNumarPersoaneEbloc(EntitateUtilitatiRomania, ButtonEntity):
         if not luna:
             raise HomeAssistantError("Nu am găsit luna pentru setarea numărului de persoane.")
 
-        rezultat = await self.coordinator.client.async_seteaza_numar_persoane(self.cont.id_cont, str(luna), numar_persoane)
-        text = str(rezultat).lower()
-        if "error" in text or "eroare" in text:
-            raise HomeAssistantError(f"e-bloc.ro a refuzat actualizarea numărului de persoane: {rezultat}")
+        try:
+            await self.coordinator.client.async_seteaza_numar_persoane(self.cont.id_cont, str(luna), numar_persoane)
+        except EroareAutentificare as err:
+            self.coordinator.intrare.async_start_reauth(self.hass)
+            raise HomeAssistantError(
+                "Sesiunea e-bloc.ro necesită reautentificare. După finalizare, "
+                "verifică valoarea în portal înainte de a relua manual acțiunea."
+            ) from err
 
         await self.coordinator.async_request_refresh()
 

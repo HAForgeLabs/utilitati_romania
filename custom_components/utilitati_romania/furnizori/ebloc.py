@@ -398,6 +398,7 @@ class ClientApiEbloc:
         referer: str,
         jquery: bool = True,
         accept: str | None = None,
+        operatie: str = "indexul",
     ) -> str:
         await self._asigura_sesiune()
         url = f"{URL_API_EBLOC}/{endpoint}"
@@ -422,7 +423,7 @@ class ClientApiEbloc:
                 if not 200 <= raspuns.status < 300:
                     raise EroareConectareEbloc(
                         f"HTTP {raspuns.status} pentru {endpoint}. "
-                        "Verifică în portal dacă indexul a fost salvat înainte de a reîncerca."
+                        f"Verifică în portal dacă {operatie} a fost salvat înainte de a reîncerca."
                     )
                 if neautentificat:
                     raise EroareAutentificareEbloc(
@@ -434,7 +435,7 @@ class ClientApiEbloc:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise EroareConectareEbloc(
                 f"Conectarea la {endpoint} a eșuat. "
-                "Verifică în portal dacă indexul a fost salvat înainte de a reîncerca."
+                f"Verifică în portal dacă {operatie} a fost salvat înainte de a reîncerca."
             ) from err
 
     async def _pagina_web(self, cale: str, *, referer: str | None = None) -> str:
@@ -719,6 +720,43 @@ class ClientApiEbloc:
             _LOGGER.debug("Pagina web e-bloc.ro indisponibilă %s: %s", cale, err)
             return ""
 
+    async def _pregateste_numar_persoane(
+        self, id_asociatie: str, id_apartament: str, luna: str,
+    ) -> tuple[str, str]:
+        """Verifică drepturile și luna în sesiunea curentă înainte de salvare."""
+        cale = f"index.php?page=19&t={int(time.time())}"
+        referer = f"{URL_EBLOC}/{cale}"
+        pagina = await self._pagina_web(cale)
+        token_csrf = _extrage_token_csrf(pagina)
+        if not token_csrf:
+            raise EroareRaspunsEbloc(
+                "Portalul e-bloc.ro nu a furnizat tokenul necesar declarării numărului de persoane."
+            )
+
+        apartamente = await self._citeste_context_index(
+            "AjaxGetHomeAp.php", {"pIdAsoc": id_asociatie}, referer=referer,
+        )
+        if sum(str(item.get("id_ap", "")).strip() == id_apartament for item in apartamente) != 1:
+            raise EroareRaspunsEbloc("Apartamentul ales nu a putut fi confirmat în portalul e-bloc.ro.")
+
+        informatii = await self._citeste_context_index(
+            "AjaxGetHomeApInfo.php",
+            {"pIdAsoc": id_asociatie, "pIdAp": id_apartament}, referer=referer,
+        )
+        potriviri = [item for item in informatii if "right_edit_pers" in item]
+        if len(potriviri) != 1:
+            raise EroareRaspunsEbloc("Drepturile de declarare a persoanelor nu au putut fi confirmate.")
+        info = potriviri[0]
+        if str(info.get("right_edit_pers", "")).strip() != "1":
+            raise EroareRaspunsEbloc("Contul e-bloc.ro nu are dreptul să modifice numărul de persoane pentru acest apartament.")
+        if str(info.get("nr_pers_set_luna_min", "")).strip() != luna:
+            raise EroareRaspunsEbloc("Luna de declarare s-a schimbat. Actualizează datele și verifică luna înainte de salvare.")
+        declaratii = info.get("aDeclaratii") or []
+        if any(isinstance(item, dict) and str(item.get("luna", "")).strip() == luna
+               and _bool_sigur(item.get("lock")) is True for item in declaratii):
+            raise EroareRaspunsEbloc("Declarația pentru luna aleasă este blocată în portal.")
+        return referer, token_csrf
+
     async def async_seteaza_numar_persoane(
         self,
         id_asociatie: str,
@@ -726,15 +764,49 @@ class ClientApiEbloc:
         luna: str,
         numar_persoane: int,
     ) -> dict[str, Any]:
-        await self._asigura_sesiune()
-        return await self._cerere_web(
-            "AjaxSetNrPers.php",
-            {
-                "pIdAsoc": id_asociatie,
-                "pIdAp": id_apartament,
-                "pLuna": luna,
-                "pNrPers": int(numar_persoane),
-            },
+        if not isinstance(numar_persoane, int) or isinstance(numar_persoane, bool) or not 0 <= numar_persoane <= 50:
+            raise EroareRaspunsEbloc("Numărul de persoane trebuie să fie un întreg între 0 și 50.")
+        if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", luna):
+            raise EroareRaspunsEbloc("Luna de declarare a numărului de persoane este invalidă.")
+
+        async with self._blocare_operatii:
+            for incercare in range(2):
+                try:
+                    referer, token_csrf = await self._pregateste_numar_persoane(
+                        id_asociatie, id_apartament, luna,
+                    )
+                    raspuns = await self._cerere_web_text(
+                        "AjaxSetNrPers.php",
+                        {
+                            "pIdAsoc": id_asociatie,
+                            "pIdAp": id_apartament,
+                            "pLuna": luna,
+                            "pNrPers": numar_persoane,
+                            "pCSRF": token_csrf,
+                        },
+                        referer=referer,
+                        operatie="numărul de persoane",
+                    )
+                    break
+                except CodEblocNecesar:
+                    raise
+                except EroareAutentificareEbloc:
+                    if incercare:
+                        raise
+                    # Revalidăm mai întâi cookie-ul existent. Loginul solicită
+                    # 2FA numai dacă sesiunea nu mai poate fi reutilizată.
+                    await self._reautentifica_portal(sterge_cookie=False)
+
+        cod = raspuns.strip().lower()
+        if cod == "ok":
+            return {"status": "ok"}
+        mesaje = {
+            "readonly": "Contul e-bloc.ro nu are dreptul să modifice numărul de persoane.",
+            "nok": "e-bloc.ro a raportat o eroare internă la salvarea numărului de persoane.",
+            "lock_sync": "Datele e-bloc.ro sunt în curs de actualizare. Reîncearcă mai târziu.",
+        }
+        raise EroareRaspunsEbloc(
+            mesaje.get(cod, "Răspuns neașteptat la declararea persoanelor. Verifică valoarea în portal înainte de a reîncerca.")
         )
 
     async def _obtine_ipv4_public(self) -> str | None:
@@ -1103,7 +1175,10 @@ class ClientFurnizorEbloc(ClientFurnizor):
         parti = str(id_cont or "").split("_", 1)
         if len(parti) != 2:
             raise EroareRaspunsEbloc("ID cont e-bloc.ro invalid pentru actualizarea numărului de persoane")
-        return await self.api.async_seteaza_numar_persoane(parti[0], parti[1], luna, numar_persoane)
+        try:
+            return await self.api.async_seteaza_numar_persoane(parti[0], parti[1], luna, numar_persoane)
+        except EroareAutentificareEbloc as err:
+            raise EroareAutentificare(str(err)) from err
 
     async def async_trimite_index(
         self,
