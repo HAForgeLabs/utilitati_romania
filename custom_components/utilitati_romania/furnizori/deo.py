@@ -385,6 +385,10 @@ def _monthly_history(rows: list[dict[str, Any]], limit: int = 12) -> list[dict[s
     return [monthly[key] for key in sorted(monthly, reverse=True)[:limit]]
 
 
+class _SesiuneDeoExpirata(EroareConectare):
+    """Sesiunea portalului a expirat."""
+
+
 class ClientFurnizorDeo(ClientFurnizor):
     cheie_furnizor = "deo"
     nume_prietenos = "Distributie Energie Oltenia"
@@ -493,7 +497,7 @@ class ClientFurnizorDeo(ClientFurnizor):
 
         if 'name="username"' in ultima_pagina or "login-actions/authenticate" in ultima_adresa:
             raise EroareAutentificare("Credentialele DEO nu au fost acceptate")
-        raise EroareAutentificare("Autentificarea DEO Hub nu a putut fi finalizata")
+        raise EroareConectare("Autentificarea DEO Hub nu a putut fi finalizata")
 
     async def _autentifica(self) -> None:
         if self._autentificat and self._pagina_locuri:
@@ -511,7 +515,7 @@ class ClientFurnizorDeo(ClientFurnizor):
             raise EroareConectare(f"Portalul utilizatorilor DEO a raspuns cu HTTP {status}")
         if "/pages/consumption-location/end_client" not in portal_url:
             if "login-actions/authenticate" in portal_url or "name=\"username\"" in portal_page:
-                raise EroareAutentificare("Sesiunea DEO Hub nu a fost transferata catre Portalul Utilizatorilor")
+                raise EroareConectare("Sesiunea DEO Hub nu a fost transferata catre Portalul Utilizatorilor")
             raise EroareParsare(f"Redirect DEO neasteptat: {portal_url.split('?')[0]}")
 
         self._pagina_locuri = portal_page
@@ -534,12 +538,21 @@ class ClientFurnizorDeo(ClientFurnizor):
         )
         if status in {401, 403} or "/auth/" in final_url:
             self._autentificat = False
-            raise EroareAutentificare("Sesiunea portalului DEO a expirat")
+            raise _SesiuneDeoExpirata("Sesiunea portalului DEO a expirat")
         if status >= 400:
             raise EroareConectare(f"Pagina DEO {path} a raspuns cu HTTP {status}")
         return body
 
     async def async_obtine_instantaneu(self) -> InstantaneuFurnizor:
+        for attempt in range(2):
+            try:
+                return await self._obtine_instantaneu()
+            except _SesiuneDeoExpirata:
+                self._autentificat = False
+                if attempt:
+                    raise EroareConectare("Sesiunea DEO a expirat și după reautentificare") from None
+
+    async def _obtine_instantaneu(self) -> InstantaneuFurnizor:
         await self._autentifica()
         locations = _extract_locations(self._pagina_locuri)
         if not locations:

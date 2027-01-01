@@ -766,7 +766,6 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
                     "este_prosumator": getattr(factura, "este_prosumator", None),
                     "adresa": adresa,
                     "nume_cont": nume_cont,
-                    "date_brute": getattr(factura, "date_brute", None),
                 }
             )
 
@@ -832,7 +831,6 @@ class CoordonatorUtilitatiRomania(DataUpdateCoordinator[InstantaneuFurnizor]):
                     "start": start,
                     "end": end,
                     "citire_permisa": True,
-                    "date_brute": getattr(cont, "date_brute", None),
                     "loc_consum_key": loc_consum_key,
                 }
             )

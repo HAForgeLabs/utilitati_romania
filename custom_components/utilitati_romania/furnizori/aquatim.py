@@ -45,7 +45,7 @@ class ClientApiAquatim:
             headers["Authorization"] = f"Bearer {self._token}"
         return headers
 
-    async def _request(self, method: str, endpoint: str, *, params=None, json_data=None, auth=True):
+    async def _request(self, method: str, endpoint: str, *, params=None, json_data=None, auth=True, retry=True):
         if auth and not self._token:
             await self.async_login()
         try:
@@ -57,14 +57,18 @@ class ClientApiAquatim:
                 headers=self._headers(json_body=json_data is not None),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as response:
-                payload = await response.json(content_type=None)
                 if response.status in (401, 403):
-                    if auth and self._token:
+                    if auth and not retry:
                         self._token = None
-                        return await self._request(method, endpoint, params=params, json_data=json_data, auth=auth)
+                        raise EroareConectareAquatim("Cererea a fost refuzată și după reautentificare.")
+                    if auth and self._token:
+                        response.release()
+                        self._token = None
+                        return await self._request(method, endpoint, params=params, json_data=json_data, auth=auth, retry=False)
                     raise EroareAutentificareAquatim("Credentialele Aquatim nu au fost acceptate")
                 if response.status >= 400:
                     raise EroareApiAquatim(f"Aquatim HTTP {response.status} pentru {endpoint}")
+                payload = await response.json(content_type=None)
                 if isinstance(payload, dict) and payload.get("Success") is False:
                     if payload.get("StatusCode") == 16:
                         raise EroareAutentificareAquatim("Credentialele Aquatim nu au fost acceptate")

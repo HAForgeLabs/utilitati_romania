@@ -6,6 +6,18 @@ Permite gestionarea facturilor, notificărilor și transmiterii indexului direct
 
 ---
 
+## Noutăți în v1.19.11
+
+- Transmiterea indexului identifică entitățile după contract și registrul Home Assistant, inclusiv după redenumirea ID-ului entității.
+- e-bloc.ro: remedierea declarării numărului de persoane după modificările portalului, cu token CSRF și reautentificare controlată.
+- Remedieri pentru confidențialitate, migrarea entităților Orange, reautentificare și gestionarea fusului orar; actualizarea disponibilității furnizorilor la configurare.
+- Curățarea referințelor de traducere pentru hassfest și sincronizarea versiunii din integrare, card și panou.
+- Arhiva HACS este construită fără teste locale și fișiere temporare.
+
+Verificări locale pe beta 2: restart Home Assistant, date disponibile la furnizorii configurați, istoric păstrat, declarare număr persoane e-bloc.ro și transmitere index E.ON după redenumirea ID-ului, ambele confirmate în portalurile furnizorilor. Verificările offline nu înlocuiesc testarea live a fiecărui furnizor.
+
+---
+
 ## Funcționalități
 
 - Facturi centralizate pentru mai mulți furnizori
@@ -48,7 +60,6 @@ Permite gestionarea facturilor, notificărilor și transmiterii indexului direct
 ## Furnizori suportați
 
 - Apa Nova București
-- ApaRegio Gorj
 - Apă Alba (Apa CTTA)
 - Apă Brașov
 - Apă Canal Galați

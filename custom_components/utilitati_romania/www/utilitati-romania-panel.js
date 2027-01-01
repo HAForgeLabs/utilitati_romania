@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.10";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.11";
 
 class UtilitatiRomaniaPanel extends HTMLElement {
   constructor() {
@@ -2773,61 +2773,31 @@ class UtilitatiRomaniaPanel extends HTMLElement {
     const readingText = this._entityFriendlyText(readingSensor);
     const terms = this._readingTerms(location, provider);
     const controls = [];
+    if (["hidroelectrica", "myelectrica", "apa_canal", "engie"].includes(providerKey)) {
+      const entryId = String(provider?.entry_id || "");
+      const idCont = String(provider?.id_cont ?? "");
+      if (!entryId || !idCont) return [];
+      const matches = (obj, domain) => {
+        const attrs = obj?.attributes || {};
+        return obj?.entity_id?.startsWith(domain + ".") &&
+          attrs.furnizor === providerKey && String(attrs.entry_id) === entryId &&
+          String(attrs.id_cont) === idCont && attrs.control_kind === "index";
+      };
+      const numbers = Object.values(states).filter(obj => matches(obj, "number"));
+      const buttons = Object.values(states).filter(obj => matches(obj, "button"));
+      if (numbers.length !== 1 || buttons.length !== 1) return [];
+      const current = Object.values(states).find(obj => obj.entity_id?.startsWith("sensor.") &&
+        String(obj.attributes?.id_cont ?? "") === idCont &&
+        obj.attributes?.furnizor === providerKey && String(obj.attributes?.entry_id) === entryId &&
+        ["index_contor", "ultimul_index", "index_energie_electrica"].includes(obj.attributes?.control_sensor_key));
+      return [{key: entryId + "_" + idCont, providerKey, label: "Index de transmis",
+        numberEntityId: numbers[0].entity_id, buttonEntityId: buttons[0].entity_id,
+        currentEntityId: current?.entity_id || null}];
+    }
+
 
     if (providerKey === "premier_energy") {
       return this._premierIndexControls(provider, readingSensor);
-    }
-
-    if (providerKey === "hidroelectrica") {
-      const base = sensorObject.replace(/_citire_permisa$/, "");
-      controls.push({ key: `${providerKey}_${provider.id_cont || base}`, label: "Index de transmis", numberEntityId: `number.${base}_index_energie_electrica`, buttonEntityId: `button.${base}_trimite_index`, currentEntityId: `sensor.${base}_index_energie_electrica` });
-      return controls;
-    }
-
-    if (providerKey === "engie") {
-      const base = sensorObject.replace(/_citire_permisa$/, "");
-      const targetIdCont = String(provider?.id_cont ?? readingSensor.attributes?.id_cont ?? "").trim();
-      const targetIdContract = String(provider?.id_contract ?? readingSensor.attributes?.id_contract ?? "").trim();
-      const matchesEngieContext = (stateObj) => {
-        const attrs = stateObj?.attributes || {};
-        const idCont = String(attrs.id_cont ?? "").trim();
-        const idContract = String(attrs.id_contract ?? attrs.cod_contract ?? "").trim();
-        if (targetIdCont && idCont && idCont === targetIdCont) return true;
-        if (targetIdContract && idContract && idContract === targetIdContract) return true;
-        const entityId = String(stateObj?.entity_id || "").toLowerCase();
-        const text = this._entityFriendlyText(stateObj);
-        return entityId.includes(base) || this._textMatchesAny(text, terms);
-      };
-      let currentEntity = states[`sensor.${base}_index_contor`] || Object.values(states).find((stateObj) => {
-        if (!stateObj?.entity_id?.startsWith("sensor.")) return false;
-        const entityId = String(stateObj.entity_id || "").toLowerCase();
-        const text = this._entityFriendlyText(stateObj);
-        const looksLikeCurrentIndex = entityId.includes("index_contor") || text.includes("index contor");
-        const belongsToEngie = entityId.includes("engie") || text.includes("engie") || entityId.includes(base);
-        return looksLikeCurrentIndex && belongsToEngie && matchesEngieContext(stateObj);
-      }) || null;
-      const numberEntity = states[`number.${base}_index_de_transmis`] || Object.values(states).find((stateObj) => {
-        if (!stateObj?.entity_id?.startsWith("number.")) return false;
-        const entityId = String(stateObj.entity_id || "").toLowerCase();
-        const text = this._entityFriendlyText(stateObj);
-        const looksLikeInput = entityId.includes("index_de_transmis") || text.includes("index de transmis");
-        const belongsToEngie = entityId.includes("engie") || text.includes("engie") || entityId.includes(base);
-        return looksLikeInput && belongsToEngie && matchesEngieContext(stateObj);
-      }) || null;
-      const buttonEntity = states[`button.${base}_trimite_index`] || Object.values(states).find((stateObj) => {
-        if (!stateObj?.entity_id?.startsWith("button.")) return false;
-        const entityId = String(stateObj.entity_id || "").toLowerCase();
-        const text = this._entityFriendlyText(stateObj);
-        const looksLikeSubmit = entityId.includes("trimite_index") || text.includes("trimite index");
-        const belongsToEngie = entityId.includes("engie") || text.includes("engie") || entityId.includes(base);
-        return looksLikeSubmit && belongsToEngie && matchesEngieContext(stateObj);
-      }) || null;
-      if (numberEntity && buttonEntity) {
-        controls.push({ key: `${providerKey}_${provider.id_cont || targetIdCont || base}`, providerKey, label: "Index de transmis", numberEntityId: numberEntity.entity_id, buttonEntityId: buttonEntity.entity_id, currentEntityId: currentEntity?.entity_id || null });
-      } else if (currentEntity) {
-        controls.push({ key: `${providerKey}_${provider.id_cont || targetIdCont || base}_current`, label: "Index curent", numberEntityId: null, buttonEntityId: null, currentEntityId: currentEntity.entity_id });
-      }
-      return controls;
     }
 
     if (providerKey === "eon") {
@@ -2934,18 +2904,6 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         });
         if (injectionNumber && buttonEntity) controls.push({ key: `${providerKey}_${provider.id_cont || base}_injectie`, providerKey, label: "Index energie livrată", numberEntityId: injectionNumber.entity_id, buttonEntityId: buttonEntity.entity_id, currentEntityId: injectionCurrent?.entity_id || null });
       }
-      return controls;
-    }
-
-    if (providerKey === "myelectrica") {
-      const parts = sensorObject.split("_");
-      const slug = parts.slice(3, -1).join("_");
-      const numberEntityId = `number.utilitati_romania_myelectrica_${slug}_index_contor`;
-      const numberEntity = states[numberEntityId] || null;
-      let currentEntity = Object.values(states).find((stateObj) => stateObj.entity_id.startsWith("sensor.") && String(stateObj.attributes?.id_cont ?? "") === String(provider.id_cont ?? "") && (stateObj.entity_id.includes("index_contor") || this._entityFriendlyText(stateObj).includes("index contor")));
-      if (!currentEntity) currentEntity = Object.values(states).find((stateObj) => stateObj.entity_id.startsWith("sensor.") && this._textMatchesAny(this._entityFriendlyText(stateObj), terms) && (this._entityFriendlyText(stateObj).includes("index contor") || stateObj.entity_id.includes("index")));
-      const buttonEntity = Object.values(states).find((stateObj) => stateObj.entity_id.startsWith("button.") && this._entityFriendlyText(stateObj).includes("trimite index") && this._textMatchesAny(this._entityFriendlyText(stateObj), terms));
-      if (numberEntity && buttonEntity) controls.push({ key: `${providerKey}_${provider.id_cont || slug}`, label: "Index de transmis", numberEntityId, buttonEntityId: buttonEntity.entity_id, currentEntityId: currentEntity?.entity_id || null });
       return controls;
     }
 
@@ -4649,6 +4607,18 @@ class UtilitatiRomaniaPanel extends HTMLElement {
         if (providerKey === "eon") {
           const wrongProviderPattern = /(hidro|hidroelectrica|myelectrica|apa_canal|apa_brasov|apa_alba|apa_oradea|apa_galati|aparegio|hidro_prahova|apacanal|ebloc)/i;
           if (wrongProviderPattern.test(numberEntityId) || wrongProviderPattern.test(buttonEntityId)) throw new Error("Panoul a identificat o entitate de la alt furnizor pentru E.ON. Reîncarcă pagina și verifică entitățile.");
+        }
+        if (["hidroelectrica", "myelectrica", "engie", "apa_canal"].includes(providerKey)) {
+          const entry = String(wrapper?.getAttribute("data-entry-id") || "");
+          const contract = String(wrapper?.getAttribute("data-id-cont") || "");
+          const matches = (id) => {
+            const attrs = this._hass.states[id]?.attributes || {};
+            return entry && contract && attrs.furnizor === providerKey &&
+              String(attrs.entry_id) === entry && String(attrs.id_cont) === contract &&
+              attrs.control_kind === "index";
+          };
+          if (!matches(numberEntityId) || !matches(buttonEntityId))
+            throw new Error("Contractul nu poate fi identificat în siguranță. Reîncarcă pagina.");
         }
         await this._hass.callService("number", "set_value", { entity_id: numberEntityId, value: numericValue });
         const synced = await this._waitForNumberState(numberEntityId, numericValue, providerKey === "eon" ? 15000 : 7000);

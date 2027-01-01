@@ -139,7 +139,7 @@ class ClientApiPolaris:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise EroareConectarePolaris(f"Eroare de conectare la Polaris: {err}") from err
 
-    async def _post_json(self, url: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _post_json(self, url: str, payload: dict[str, Any] | None = None, *, retry: bool = True) -> dict[str, Any]:
         if not self._autentificat:
             await self.async_login()
         try:
@@ -151,9 +151,12 @@ class ClientApiPolaris:
             ) as raspuns:
                 text = await raspuns.text(errors="ignore")
                 if raspuns.status in {401, 403} or _pare_pagina_login(text):
+                    raspuns.release()
                     self._autentificat = False
+                    if not retry:
+                        raise EroareConectarePolaris("Cererea a fost refuzată și după reautentificare.")
                     await self.async_login()
-                    return await self._post_json(url, payload)
+                    return await self._post_json(url, payload, retry=False)
                 if raspuns.status >= 400:
                     raise EroareRaspunsPolaris(f"Polaris a returnat HTTP {raspuns.status} pentru {url}: {text[:300]}")
                 data = _incarca_json(text)

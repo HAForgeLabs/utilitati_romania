@@ -2399,6 +2399,9 @@ class SenzorContHidroelectrica(EntitateUtilitatiRomania, SensorEntity):
         cont = self._cont_actual
 
         attrs = {
+            "furnizor": "hidroelectrica",
+            "entry_id": self.coordinator.intrare.entry_id,
+            "control_sensor_key": self.entity_description.key,
             "id_cont": cont.id_cont,
             "nume_cont": cont.nume,
             "tip_serviciu": cont.tip_serviciu,
@@ -2597,6 +2600,31 @@ def _parse_date_senzor_myelectrica(value: Any) -> date | None:
         return None
 
 
+_CAMPURI_FACTURA = frozenset({
+    "InvoiceNumber", "DocumentNumber", "InvoiceId", "InvoiceID", "IssueDate", "DueDate",
+    "TotalAmount", "InvoiceAmount", "AmountDue", "Amount", "PaidValue", "UnpaidValue", "InvoiceDate", "DocumentDate", "NetValue", "GrossValue",
+    "InvoiceStatus", "Status", "Currency", "CurrencyCode", "idInvoiceBill", "bill",
+    "amount", "currentAmount", "date", "maturity", "number", "series_number",
+    "issue_date", "due_date", "vat_amount", "currency", "status",
+})
+_CAMPURI_PLATA = frozenset({
+    "PaymentDate", "PaidValue", "PaymentAmount", "Amount", "Value", "Currency", "CurrencyCode",
+    "date", "total", "amount", "currency", "data_doc", "data", "created_at", "createdAt",
+    "paid_at", "paidAt", "document_id", "series_number", "valoare", "suma", "incasat", "valoare_doc", "moneda",
+})
+
+
+def _rezumat_document(inregistrare, campuri):
+    if not isinstance(inregistrare, dict):
+        return None
+    return {k: v for k, v in inregistrare.items()
+            if k in campuri and (v is None or isinstance(v, (str, int, float, bool)))}
+
+
+def _rezumat_documente(inregistrari, campuri):
+    return [_rezumat_document(item, campuri) for item in inregistrari if isinstance(item, dict)]
+
+
 class SenzorContMyElectrica(EntitateUtilitatiRomania, SensorEntity):
     entity_description: DescriereSenzorCont
 
@@ -2680,7 +2708,11 @@ class SenzorContMyElectrica(EntitateUtilitatiRomania, SensorEntity):
         cont = self._cont_actual
         raw = getattr(cont, 'date_brute', None) or {}
         attrs = {
+            "furnizor": "myelectrica",
+            "entry_id": self.coordinator.intrare.entry_id,
+            "control_sensor_key": self.entity_description.key,
             'nlc': cont.id_cont,
+            'id_cont': cont.id_cont,
             'client_code': raw.get('client_code'),
             'contract_account': raw.get('contract_account'),
             'adresa': cont.adresa,
@@ -2726,17 +2758,17 @@ class SenzorContMyElectrica(EntitateUtilitatiRomania, SensorEntity):
         elif self.entity_description.key in {'numar_facturi', 'arhiva_facturi', 'factura_restanta', 'sold_curent'}:
             facturi = raw.get('invoices') or []
             attrs['numar_facturi'] = len(facturi)
-            attrs['ultima_factura'] = facturi[-1] if facturi else None
+            attrs['ultima_factura'] = _rezumat_document(facturi[-1], _CAMPURI_FACTURA) if facturi else None
             if self.entity_description.key == 'arhiva_facturi':
-                attrs['ultimele_10_facturi'] = list(facturi[-10:])
+                attrs['ultimele_10_facturi'] = _rezumat_documente(facturi[-10:], _CAMPURI_FACTURA)
                 attrs['ultima_factura_id'] = raw.get('ultima_factura_id')
                 attrs['valoare_ultima_factura'] = raw.get('valoare_ultima_factura')
         elif self.entity_description.key in {'numar_plati', 'arhiva_plati', 'valoare_ultima_plata', 'data_ultima_plata'}:
             plati = raw.get('payments') or []
             attrs['numar_plati'] = len(plati)
-            attrs['ultima_plata'] = plati[-1] if plati else None
+            attrs['ultima_plata'] = _rezumat_document(plati[-1], _CAMPURI_PLATA) if plati else None
             if self.entity_description.key == 'arhiva_plati':
-                attrs['ultimele_10_plati'] = list(plati[-10:])
+                attrs['ultimele_10_plati'] = _rezumat_documente(plati[-10:], _CAMPURI_PLATA)
                 attrs['data_ultima_plata'] = raw.get('data_ultima_plata')
                 attrs['valoare_ultima_plata'] = raw.get('valoare_ultima_plata')
         return attrs
@@ -2930,7 +2962,7 @@ class SenzorContPpc(EntitateUtilitatiRomania, SensorEntity):
         key = self.entity_description.key
         if key in {"numar_facturi", "numar_facturi_neachitate", "valoare_ultima_factura", "id_ultima_factura", "urmatoarea_scadenta"}:
             facturi = raw.get("facturi") or []
-            attrs["ultimele_10_facturi"] = list(facturi[:10])
+            attrs["ultimele_10_facturi"] = _rezumat_documente(facturi[:10], _CAMPURI_FACTURA)
         elif key in {"index_contor", "serie_contor", "data_ultimei_citiri", "citire_permisa", "perioada_citire"}:
             attrs["citiri"] = list((raw.get("citiri") or [])[:5])
             if raw.get("mesaj_citire"):
@@ -2940,7 +2972,7 @@ class SenzorContPpc(EntitateUtilitatiRomania, SensorEntity):
             if consum is not None and isinstance(getattr(consum, "date_brute", None), dict):
                 attrs["istoric"] = consum.date_brute.get("istoric")
         elif key in {"numar_plati", "valoare_ultima_plata", "data_ultima_plata"}:
-            attrs["ultimele_10_plati"] = list((raw.get("plati") or [])[:10])
+            attrs["ultimele_10_plati"] = _rezumat_documente((raw.get("plati") or [])[:10], _CAMPURI_PLATA)
         return attrs
 
 
@@ -2983,6 +3015,9 @@ class SenzorContEngie(EntitateUtilitatiRomania, SensorEntity):
         raw = getattr(cont, "date_brute", None) or {}
         poc, division, installation = _engie_date_tehnice_sensor(cont)
         attrs = {
+            "furnizor": "engie",
+            "entry_id": self.coordinator.intrare.entry_id,
+            "control_sensor_key": self.entity_description.key,
             "id_cont": cont.id_cont,
             "id_contract": cont.id_contract,
             "poc": poc,
@@ -3170,14 +3205,16 @@ class SenzorContOrange(EntitateUtilitatiRomania, SensorEntity):
     def extra_state_attributes(self):
         cont = self._cont_actual
         raw = _date_brute_cont(cont)
+        from .furnizori.orange import _mascheaza_numar_in_text
+        msisdn = str(raw.get("msisdn") or "")
         attrs = {
             "id_cont": cont.id_cont,
             "nume_cont": cont.nume,
             "tip_serviciu": cont.tip_serviciu,
             "tip_utilitate": cont.tip_utilitate,
             "status_serviciu": cont.stare,
-            "subscriber_id": raw.get("subscriberId"),
-            "profile_id": raw.get("profileId"),
+            "subscriber_id": _mascheaza_numar_in_text(raw.get("subscriberId"), msisdn),
+            "profile_id": _mascheaza_numar_in_text(raw.get("profileId"), msisdn),
         }
 
         if self.coordinator.data is None:
@@ -3196,9 +3233,9 @@ class SenzorContOrange(EntitateUtilitatiRomania, SensorEntity):
             response = factura_raw.get("invoice_response") if isinstance(factura_raw.get("invoice_response"), dict) else {}
             data = response.get("data") if isinstance(response.get("data"), dict) else {}
             if data.get("customerNumber") not in (None, ""):
-                attrs["customer_number"] = data.get("customerNumber")
+                attrs["customer_number"] = _mascheaza_numar_in_text(data.get("customerNumber"), msisdn)
             if factura_raw.get("history_item"):
-                attrs["history_item"] = factura_raw.get("history_item")
+                attrs["history_item"] = _rezumat_document(factura_raw.get("history_item"), _CAMPURI_FACTURA)
 
         return attrs
 
@@ -3615,10 +3652,10 @@ class SenzorContApaBrasov(EntitateUtilitatiRomania, SensorEntity):
 
         if self.entity_description.key in {"numar_facturi", "valoare_ultima_factura", "id_ultima_factura"}:
             facturi = raw.get("invoices") or []
-            attrs["facturi"] = facturi[-12:] if isinstance(facturi, list) else []
+            attrs["facturi"] = _rezumat_documente(facturi[-12:], _CAMPURI_FACTURA) if isinstance(facturi, list) else []
         elif self.entity_description.key in {"numar_plati", "ultima_plata"}:
             plati = raw.get("payments") or []
-            attrs["plati"] = plati[-12:] if isinstance(plati, list) else []
+            attrs["plati"] = _rezumat_documente(plati[-12:], _CAMPURI_PLATA) if isinstance(plati, list) else []
         elif self.entity_description.key in {"index_contor", "citire_index_permisa", "perioada_citire", "zile_pana_citire_index"}:
             attrs["last_meter_reading"] = raw.get("last_meter_reading")
         elif self.entity_description.key == "ultim_consum":
@@ -4153,7 +4190,7 @@ class SenzorContComprest(EntitateUtilitatiRomania, SensorEntity):
                 for f in facturi[:12]
             ]
         elif self.entity_description.key in {"numar_plati", "data_ultima_plata", "valoare_ultima_plata"}:
-            attrs["plati"] = plati[:12]
+            attrs["plati"] = _rezumat_documente(plati[:12], _CAMPURI_PLATA)
 
         return attrs
 
@@ -4362,6 +4399,9 @@ class SenzorApaCanal(EntitateUtilitatiRomania, SensorEntity):
                 number_entity_id = registru_entitati.async_get_entity_id("number", DOMENIU, number_unique_id)
                 button_entity_id = registru_entitati.async_get_entity_id("button", DOMENIU, button_unique_id)
             return {
+                "furnizor": "apa_canal",
+                "entry_id": self._entry.entry_id,
+                "control_sensor_key": self.entity_description.key,
                 "id_cont": id_cont,
                 "id_contract": id_contract,
                 "citire_permisa": "da" if item.get("is_open") else "nu",

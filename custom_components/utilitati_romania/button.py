@@ -53,6 +53,29 @@ _LOGGER = logging.getLogger(__name__)
 
 
 
+def _number_entity_id(hass, unique_id: str) -> str | None:
+    return er.async_get(hass).async_get_entity_id("number", DOMENIU, unique_id) if hass is not None else None
+
+
+def _number_state(hass, unique_id: str):
+    entity_id = _number_entity_id(hass, unique_id)
+    state = hass.states.get(entity_id) if entity_id else None
+    if state is None or state.state in ("unknown", "unavailable"):
+        raise HomeAssistantError("Entitatea de introducere a valorii nu este disponibilă pentru acest contract.")
+    return state
+
+
+def _index_control_attributes(entity, provider: str) -> dict:
+    return {
+        "furnizor": provider,
+        "entry_id": entity.coordinator.intrare.entry_id,
+        "id_cont": str(entity.cont.id_cont),
+        "id_contract": getattr(entity.cont, "id_contract", None),
+        "number_entity_id": _number_entity_id(entity.hass, entity._number_unique_id),
+        "control_kind": "index",
+    }
+
+
 def _registre_eon(cont) -> list[dict]:
     raw = getattr(cont, "date_brute", None) or {}
     meter_index = raw.get("meter_index") or {}
@@ -602,7 +625,7 @@ class ButonTrimiteIndexHidro(EntitateUtilitatiRomania, ButtonEntity):
         self._attr_device_info = info_device_hidro(coordonator.intrare.entry_id, cont)
         self._attr_suggested_object_id = f"hidro_{cont.id_cont}_{slug}_trimite_index"
         self.entity_id = f"button.hidro_{cont.id_cont}_{slug}_trimite_index"
-        self._entity_numar = f"number.hidro_{cont.id_cont}_{slug}_index_energie_electrica"
+        self._number_unique_id = f"{coordonator.intrare.entry_id}_hidro_{cont.id_cont}_index_energie_electrica"
 
     @property
     def _cont_actual(self):
@@ -613,13 +636,15 @@ class ButonTrimiteIndexHidro(EntitateUtilitatiRomania, ButtonEntity):
         cont_existent = _cont_curent_dupa_id(self.coordinator, getattr(self.cont, "id_cont", None)) is not None
         return cont_existent and _citire_permisa_curenta(self.coordinator, self.cont.id_cont)
 
+    @property
+    def extra_state_attributes(self):
+        return _index_control_attributes(self, "hidroelectrica")
+
     async def async_press(self) -> None:
         if not _citire_permisa_curenta(self.coordinator, self.cont.id_cont):
             raise HomeAssistantError("Perioada de transmitere a indexului nu este activă pentru acest loc de consum.")
 
-        numar = self.hass.states.get(self._entity_numar)
-        if not numar:
-            raise ValueError(f"Nu există entitatea {self._entity_numar}")
+        numar = _number_state(self.hass, self._number_unique_id)
         index_value = str(int(float(numar.state)))
 
         meta = self._cont_actual.date_brute or {}
@@ -775,19 +800,23 @@ class ButonTrimiteIndexMyElectrica(EntitateUtilitatiRomania, ButtonEntity):
         super().__init__(coordonator)
         self.cont = cont
         alias = alias_loc_myelectrica(cont.nume, cont.adresa, cont.id_cont)
-        slug = slug_loc_myelectrica(cont.id_cont, alias, cont.adresa)
-        self._attr_unique_id = f"{coordonator.intrare.entry_id}_myelectrica_{slug}_trimite_index"
+        self._attr_unique_id = f"{coordonator.intrare.entry_id}_myelectrica_{cont.id_cont}_trimite_index"
         self._attr_name = f"Trimite index {alias}"
         self._attr_icon = "mdi:send-circle"
         self._attr_device_info = info_device_myelectrica(coordonator.intrare.entry_id, cont)
-        self._entity_numar = f"number.utilitati_romania_myelectrica_{slug}_index_contor"
+        self._number_unique_id = f"{coordonator.intrare.entry_id}_myelectrica_{cont.id_cont}_index_contor"
+
+    @property
+    def extra_state_attributes(self):
+        return _index_control_attributes(self, "myelectrica")
 
     async def async_press(self) -> None:
-        numar = self.hass.states.get(self._entity_numar)
-        if not numar:
-            raise ValueError(f"Nu există entitatea {self._entity_numar}")
+        numar = _number_state(self.hass, self._number_unique_id)
         index_value = int(float(numar.state))
-        raw = getattr(self.cont, "date_brute", None) or {}
+        cont = _cont_curent_dupa_id(self.coordinator, self.cont.id_cont)
+        if cont is None:
+            raise HomeAssistantError("Locul de consum nu mai este disponibil.")
+        raw = getattr(cont, "date_brute", None) or {}
         serie_contor = raw.get("serie_contor") or raw.get("meter_list", {}).get("to_Contor", [{}])[0].get("SerieContor")
         register_code = raw.get("register_code")
         if not register_code:
@@ -830,13 +859,13 @@ class ButonTrimiteIndexApaCanal(EntitateUtilitatiRomania, ButtonEntity):
         self._attr_icon = "mdi:send-circle"
         self._attr_suggested_object_id = f"{slug}_trimite_index"
         self.entity_id = f"button.{slug}_trimite_index"
-        self._entity_numar = f"number.{slug}_index_de_transmis"
+        self._number_unique_id = f"{coordonator.intrare.entry_id}_apa_canal_{cont.id_cont}_index_de_transmis"
 
 
     @property
     def extra_state_attributes(self) -> dict[str, str | None]:
         return {
-            "furnizor": "apa_canal",
+            **_index_control_attributes(self, "apa_canal"),
             "id_cont": getattr(self.cont, "id_cont", None),
             "id_contract": getattr(self.cont, "id_contract", None),
         }
@@ -847,9 +876,7 @@ class ButonTrimiteIndexApaCanal(EntitateUtilitatiRomania, ButtonEntity):
         return _citire_permisa_curenta(self.coordinator, self.cont.id_cont) and bool(registru.get("device_id") and registru.get("register_id"))
 
     async def async_press(self) -> None:
-        stare_numar = self.hass.states.get(self._entity_numar)
-        if not stare_numar:
-            raise HomeAssistantError(f"Nu există entitatea {self._entity_numar}.")
+        stare_numar = _number_state(self.hass, self._number_unique_id)
 
         try:
             index_value = int(float(stare_numar.state))
@@ -911,13 +938,13 @@ class ButonTrimiteIndexEngie(EntitateUtilitatiRomania, ButtonEntity):
         self._attr_device_info = info_device_engie(coordonator.intrare.entry_id, cont)
         self._attr_suggested_object_id = f"engie_{cont.id_cont}_{slug}_trimite_index"
         self.entity_id = f"button.engie_{cont.id_cont}_{slug}_trimite_index"
-        self._entity_numar = f"number.engie_{cont.id_cont}_{slug}_index_de_transmis"
+        self._number_unique_id = f"{coordonator.intrare.entry_id}_engie_{cont.id_cont}_index_de_transmis"
 
     @property
     def extra_state_attributes(self) -> dict[str, str | None]:
         poc, division, installation = _engie_date_tehnice_index(self.cont)
         return {
-            "furnizor": "engie",
+            **_index_control_attributes(self, "engie"),
             "id_cont": getattr(self.cont, "id_cont", None),
             "id_contract": getattr(self.cont, "id_contract", None),
             "poc": poc,
@@ -935,9 +962,7 @@ class ButonTrimiteIndexEngie(EntitateUtilitatiRomania, ButtonEntity):
         )
 
     async def async_press(self) -> None:
-        stare_numar = self.hass.states.get(self._entity_numar)
-        if not stare_numar:
-            raise HomeAssistantError(f"Nu există entitatea {self._entity_numar}.")
+        stare_numar = _number_state(self.hass, self._number_unique_id)
 
         try:
             index_value = int(float(stare_numar.state))
@@ -1238,7 +1263,7 @@ class ButonTrimiteNumarPersoaneEbloc(EntitateUtilitatiRomania, ButtonEntity):
         self._attr_device_info = info_device_ebloc(coordonator.hass, coordonator.intrare.entry_id, cont)
         self._attr_suggested_object_id = f"{slug}_trimite_numar_persoane"
         self.entity_id = f"button.{slug}_trimite_numar_persoane"
-        self._entity_numar = f"number.{slug}_numar_persoane_setare"
+        self._number_unique_id = f"{coordonator.intrare.entry_id}_ebloc_{cont.id_cont}_numar_persoane_setare"
 
     @property
     def available(self) -> bool:
@@ -1250,10 +1275,12 @@ class ButonTrimiteNumarPersoaneEbloc(EntitateUtilitatiRomania, ButtonEntity):
                 return str(getattr(consum, "valoare", "")).lower() == "da"
         return False
 
+    @property
+    def extra_state_attributes(self):
+        return {**_index_control_attributes(self, "ebloc"), "control_kind": "persons"}
+
     async def async_press(self) -> None:
-        stare = self.hass.states.get(self._entity_numar)
-        if not stare:
-            raise HomeAssistantError(f"Nu există entitatea {self._entity_numar}")
+        stare = _number_state(self.hass, self._number_unique_id)
         try:
             numar_persoane = int(float(stare.state))
         except (TypeError, ValueError) as err:
@@ -1267,10 +1294,14 @@ class ButonTrimiteNumarPersoaneEbloc(EntitateUtilitatiRomania, ButtonEntity):
         if not luna:
             raise HomeAssistantError("Nu am găsit luna pentru setarea numărului de persoane.")
 
-        rezultat = await self.coordinator.client.async_seteaza_numar_persoane(self.cont.id_cont, str(luna), numar_persoane)
-        text = str(rezultat).lower()
-        if "error" in text or "eroare" in text:
-            raise HomeAssistantError(f"e-bloc.ro a refuzat actualizarea numărului de persoane: {rezultat}")
+        try:
+            await self.coordinator.client.async_seteaza_numar_persoane(self.cont.id_cont, str(luna), numar_persoane)
+        except EroareAutentificare as err:
+            self.coordinator.intrare.async_start_reauth(self.hass)
+            raise HomeAssistantError(
+                "Sesiunea e-bloc.ro necesită reautentificare. După finalizare, "
+                "verifică valoarea în portal înainte de a relua manual acțiunea."
+            ) from err
 
         await self.coordinator.async_request_refresh()
 
@@ -1304,12 +1335,9 @@ class ButonTrimiteIndexPremier(EntitateUtilitatiRomania, ButtonEntity):
     async def async_press(self) -> None:
         if self._busy:
             raise HomeAssistantError("Premier Energy: transmitere deja în desfășurare")
-        entities = self.hass.states.async_all("number")
-        entity = next((e for e in entities if e.attributes.get("furnizor") == "premier_energy" and
-                       str(e.attributes.get("id_cont")) == str(self.cont.id_cont) and
-                       "index_de_transmis" in e.entity_id), None)
-        if entity is None:
-            raise HomeAssistantError("Premier Energy: entitatea de introducere index nu a fost găsită")
+        entity = _number_state(
+            self.hass, f"{self.coordinator.intrare.entry_id}_premier_{self.cont.id_cont}_index_de_transmis"
+        )
         try:
             value = float(entity.state)
             if not value.is_integer() or value < 0 or value > 99999999:
