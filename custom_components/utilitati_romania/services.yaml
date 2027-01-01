@@ -24,8 +24,8 @@ submit_reading:
       example: engie
     entry_id:
       name: Intrare configurare
-      description: ID-ul intrării de configurare, dacă este disponibil în card.
-      required: false
+      description: ID-ul intrării de configurare a furnizorului.
+      required: true
     id_cont:
       name: Cont
       description: Identificatorul contului/locului de consum.
