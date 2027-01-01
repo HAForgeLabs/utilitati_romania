@@ -6,6 +6,13 @@ Permite gestionarea facturilor, notificărilor și transmiterii indexului direct
 
 ---
 
+## Noutăți în v1.19.12
+
+- ENGIE: atributele facturilor includ exclusiv câmpurile necesare (identificator factură, date, sume, monedă și stare), nu răspunsurile brute ale portalului.
+- Serviciul `submit_reading`: parametrul `entry_id` este declarat obligatoriu în interfața Home Assistant, conform validării existente.
+
+---
+
 ## Noutăți în v1.19.11
 
 - Transmiterea indexului identifică entitățile după contract și registrul Home Assistant, inclusiv după redenumirea ID-ului entității.

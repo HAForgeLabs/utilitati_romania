@@ -2607,6 +2607,32 @@ _CAMPURI_FACTURA = frozenset({
     "amount", "currentAmount", "date", "maturity", "number", "series_number",
     "issue_date", "due_date", "vat_amount", "currency", "status",
 })
+_CAMPURI_FACTURA_ENGIE = frozenset({
+    # Identificatorul documentului, datele, sumele, moneda și starea facturii.
+    "id", "invoice_id", "invoiceId", "invoice_number", "invoiceNumber", "numar_factura",
+    "numarFactura", "număr_factură", "number", "document_number", "documentNumber",
+    "nr_factura", "nrFactura", "nr", "invoiceNo", "invoice_no",
+    "issue_date", "issued_at", "invoice_date", "invoiceDate", "emission_date", "created_at",
+    "data_emitere", "dataEmitere", "emisa_la", "emisaLa", "issued", "data_emiterii",
+    "due_date", "dueDate", "scadenta", "scadență", "data_scadenta", "dataScadenta",
+    "data_scadenței", "data_scadentei", "dataScadentei", "pay_until", "payUntil",
+    "termen_plata", "termenPlata", "termen_de_plata", "termenDePlata", "due",
+    "total", "amount", "value", "invoice_value", "invoiceValue", "invoice_amount", "invoiceAmount",
+    "suma", "payment_amount", "amount_to_pay", "amountToPay",
+    "valoare", "valoare_factura", "valoareFactura", "valoare_factură", "valoareFacturaLei",
+    "valoare_totala", "valoareTotala", "valoare_totală", "valoareFacturaTotal",
+    "rest_de_plata", "restDePlata", "rest_de_plată", "restDePlată", "restPlata", "rest_plata",
+    "suma_de_plata", "sumaDePlata", "suma_de_plată", "total_de_plata", "totalDePlata",
+    "rest", "remaining", "remaining_amount", "remainingAmount", "unpaid", "unpaid_amount",
+    "unpaidAmount", "unpaid_value", "unpaidValue", "sold", "balance", "ballance", "debt",
+    "restToPay", "rest_to_pay", "amount_due", "amountDue", "due_amount", "dueAmount",
+    "suma_neachitata", "sumaNeachitata", "suma_neachitată", "valoare_de_plata",
+    "valoareDePlata", "valoare_de_plată",
+    "currency", "currency_code", "currencyCode", "Currency", "CurrencyCode", "moneda",
+    "status", "state", "payment_status", "paymentStatus", "invoice_status", "invoiceStatus",
+    "stare", "paid", "achitat", "achitata", "achitată", "status_factura", "statusFactura",
+    "paymentState", "payment_state",
+})
 _CAMPURI_PLATA = frozenset({
     "PaymentDate", "PaidValue", "PaymentAmount", "Amount", "Value", "Currency", "CurrencyCode",
     "date", "total", "amount", "currency", "data_doc", "data", "created_at", "createdAt",
@@ -3046,9 +3072,11 @@ class SenzorContEngie(EntitateUtilitatiRomania, SensorEntity):
         elif key in {"numar_facturi", "arhiva_facturi", "factura_restanta", "valoare_ultima_factura", "urmatoarea_scadenta"}:
             facturi = raw.get("facturi") or []
             attrs["numar_facturi"] = len(facturi)
-            attrs["ultima_factura"] = facturi[0] if facturi else None
+            attrs["ultima_factura"] = (
+                _rezumat_document(facturi[0], _CAMPURI_FACTURA_ENGIE) if facturi else None
+            )
             if key == "arhiva_facturi":
-                attrs["ultimele_10_facturi"] = list(facturi[:10])
+                attrs["ultimele_10_facturi"] = _rezumat_documente(facturi[:10], _CAMPURI_FACTURA_ENGIE)
         elif key in {"index_contor", "citire_permisa", "perioada_citire", "zile_pana_citire_index"}:
             attrs["serie_contor"] = raw.get("serie_contor")
             attrs["date_index"] = raw.get("index")
