@@ -626,7 +626,7 @@ class ClientApiApaGalati:
             _debug_date("pregatire_modul_spc_exceptie", cheie=cheie, tip=type(err).__name__, mesaj=str(err)[:160])
         return init
 
-    async def _pagina_modul(self, url: str, init: str, *, cheie: str) -> str:
+    async def _pagina_modul(self, url: str, init: str, *, cheie: str, retry: bool = True) -> str:
         if not self._autentificat:
             await self.async_login()
         init = await self._pregateste_modul(cheie, init)
@@ -654,9 +654,12 @@ class ClientApiApaGalati:
                     _numara_spanuri_scriptcase(text),
                 )
                 if raspuns.status in (401, 403) or _pare_login(text):
+                    raspuns.release()
                     self._autentificat = False
+                    if not retry:
+                        raise EroareConectareApaGalati("Cererea a fost refuzată și după reautentificare.")
                     await self.async_login()
-                    return await self._pagina_modul(url, init, cheie=cheie)
+                    return await self._pagina_modul(url, init, cheie=cheie, retry=False)
                 if raspuns.status >= 400:
                     raise EroareRaspunsApaGalati(f"Apa Canal Galați a returnat HTTP {raspuns.status} pentru {cheie}")
                 return text

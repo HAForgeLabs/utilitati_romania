@@ -130,7 +130,7 @@ class MarketplaceTests(unittest.IsolatedAsyncioTestCase):
         def update(item, **kw): item.__dict__.update(kw)
         self.hass.config_entries = types.SimpleNamespace(async_update_entry=update)
         migration = AsyncMock()
-        context = selected("__init__.py", {"async_migrate_entry"}, {"DOMENIU":"ur",
+        context = selected("__init__.py", {"async_migrate_entry"}, {"DOMENIU":"ur","CONF_FURNIZOR":"furnizor",
             "_async_load_startup_snapshot":AsyncMock(return_value=object()),"_migrare_unique_ids":migration})
         self.assertTrue(await context["async_migrate_entry"](self.hass,entry))
         self.assertEqual(entry.data["parola"],"new-password")

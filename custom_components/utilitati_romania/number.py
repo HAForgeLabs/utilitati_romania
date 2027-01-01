@@ -337,6 +337,10 @@ class NumarIndexHidro(EntitateUtilitatiRomania, RestoreNumber):
         )
         self.entity_id = f"number.hidro_{cont.id_cont}_{slug}_index_energie_electrica"
 
+    @property
+    def extra_state_attributes(self):
+        return {"furnizor": "hidroelectrica", "entry_id": self.coordinator.intrare.entry_id, "id_cont": str(self.cont.id_cont), "control_kind": "index"}
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         ultima_stare = await self.async_get_last_number_data()
@@ -447,6 +451,10 @@ class NumarIndexMyElectrica(EntitateUtilitatiRomania, RestoreNumber):
         self.entity_id = f"number.utilitati_romania_myelectrica_{slug}_index_contor"
         self._attr_native_value = 0
 
+    @property
+    def extra_state_attributes(self):
+        return {"furnizor": "myelectrica", "entry_id": self.coordinator.intrare.entry_id, "id_cont": str(self.cont.id_cont), "control_kind": "index"}
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         ultima_stare = await self.async_get_last_number_data()
@@ -505,6 +513,8 @@ class NumarIndexApaCanal(EntitateUtilitatiRomania, RestoreNumber):
     def extra_state_attributes(self) -> dict[str, str | None]:
         return {
             "furnizor": "apa_canal",
+            "entry_id": self.coordinator.intrare.entry_id,
+            "control_kind": "index",
             "id_cont": getattr(self.cont, "id_cont", None),
             "id_contract": getattr(self.cont, "id_contract", None),
         }
@@ -556,6 +566,8 @@ class NumarIndexEngie(EntitateUtilitatiRomania, RestoreNumber):
         poc, division, installation = _engie_date_tehnice_index(self.cont)
         return {
             "furnizor": "engie",
+            "entry_id": self.coordinator.intrare.entry_id,
+            "control_kind": "index",
             "id_cont": getattr(self.cont, "id_cont", None),
             "id_contract": getattr(self.cont, "id_contract", None),
             "poc": poc,
@@ -670,6 +682,10 @@ class NumarPersoaneEbloc(EntitateUtilitatiRomania, RestoreNumber):
     def available(self) -> bool:
         permis = _valoare_consum_curent_text(self.coordinator, self.cont.id_cont, "editare_persoane_permisa")
         return permis == "da"
+
+    @property
+    def extra_state_attributes(self):
+        return {"furnizor": "ebloc", "entry_id": self.coordinator.intrare.entry_id, "id_cont": str(self.cont.id_cont), "control_kind": "persons"}
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

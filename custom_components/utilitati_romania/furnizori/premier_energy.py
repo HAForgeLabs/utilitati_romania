@@ -16,6 +16,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
+TZ_ROMANIA = ZoneInfo("Europe/Bucharest")
+
 import aiohttp
 from curl_cffi import requests as curl_requests
 
@@ -447,7 +449,7 @@ class ClientFurnizorPremierEnergy(ClientFurnizor):
         conturi: list[ContUtilitate] = []
         facturi: list[FacturaUtilitate] = []
         consumuri: list[ConsumUtilitate] = []
-        today = datetime.now(ZoneInfo("Europe/Bucharest")).date()
+        today = datetime.now(TZ_ROMANIA).date()
 
         for loc in locuri:
             if not isinstance(loc, dict) or not (pod := _text(loc.get("PoD"))):

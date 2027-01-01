@@ -81,6 +81,7 @@ class ClientApiRetim:
         endpoint: str,
         *,
         autentificat: bool = True,
+        retry: bool = True,
         json_data: dict[str, Any] | None = None,
     ) -> Any:
         if autentificat and not self._autentificat:
@@ -96,11 +97,16 @@ class ClientApiRetim:
             ) as raspuns:
                 text = await raspuns.text()
                 if raspuns.status in (401, 403, 419):
+                    if autentificat and not retry:
+                        self._autentificat = False
+                        self._token = None
+                        raise EroareConectareRetim("Cererea a fost refuzată și după reautentificare.")
                     if autentificat and self._autentificat:
+                        raspuns.release()
                         self._autentificat = False
                         if self._token:
                             self._token = None
-                        return await self._request(metoda, endpoint, autentificat=autentificat, json_data=json_data)
+                        return await self._request(metoda, endpoint, autentificat=autentificat, json_data=json_data, retry=False)
                     raise EroareAutentificareRetim(f"Autentificare RETIM eșuată pentru {endpoint}: HTTP {raspuns.status}")
                 if raspuns.status >= 400:
                     raise EroareApiRetim(f"RETIM a returnat HTTP {raspuns.status} pentru {endpoint}: {text[:500]}")

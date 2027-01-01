@@ -48,7 +48,6 @@ Permite gestionarea facturilor, notificărilor și transmiterii indexului direct
 ## Furnizori suportați
 
 - Apa Nova București
-- ApaRegio Gorj
 - Apă Alba (Apa CTTA)
 - Apă Brașov
 - Apă Canal Galați

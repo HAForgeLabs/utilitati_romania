@@ -287,6 +287,10 @@ def _history_latest_by_register(rows: list[dict[str, Any]]) -> dict[str, dict[st
     return latest
 
 
+class _SesiuneDeerExpirata(EroareConectare):
+    """Sesiunea a expirat, fără a indica o parolă greșită."""
+
+
 class ClientFurnizorDeer(ClientFurnizor):
     cheie_furnizor = "deer"
     nume_prietenos = "Distribuție Energie Electrică România"
@@ -327,6 +331,12 @@ class ClientFurnizorDeer(ClientFurnizor):
             ) as response:
                 text = await response.text(errors="ignore")
                 location = response.headers.get("Location")
+                if self._autentificat and (
+                    response.status in (401, 403)
+                    or "loginForm" in text or "action=login" in text
+                ):
+                    self._autentificat = False
+                    raise _SesiuneDeerExpirata("Sesiunea DEER a expirat")
                 return response.status, text, location
         except aiohttp.ClientError as err:
             raise EroareConectare(f"Eroare conectare DEER: {err}") from err
@@ -363,6 +373,16 @@ class ClientFurnizorDeer(ClientFurnizor):
             raise EroareAutentificare("Sesiunea DEER nu a fost acceptată")
         self._autentificat = True
 
+    async def _cu_reautentificare(self, operatie):
+        for incercare in range(2):
+            try:
+                return await operatie()
+            except _SesiuneDeerExpirata:
+                self._autentificat = False
+                if incercare:
+                    raise EroareConectare("Sesiunea DEER a expirat și după reautentificare") from None
+                await self._asigura_autentificare()
+
     async def _obtine_lista_poduri(self) -> list[dict[str, str]]:
         await self._asigura_autentificare()
         await self._request(action="editPodNeselectat")
@@ -395,7 +415,7 @@ class ClientFurnizorDeer(ClientFurnizor):
             raise EroareConectare(f"Pagina DEER {action} a răspuns cu HTTP {status}")
         if "loginForm" in text or "action=login" in text:
             self._autentificat = False
-            raise EroareAutentificare("Sesiunea DEER a expirat")
+            raise _SesiuneDeerExpirata("Sesiunea DEER a expirat")
         return text
 
     async def _selecteaza_pod(self, pod_item: dict[str, str]) -> str:
@@ -474,13 +494,13 @@ class ClientFurnizorDeer(ClientFurnizor):
         return conturi
 
     async def async_testeaza_conexiunea(self) -> str:
-        pods = await self._obtine_lista_poduri()
+        pods = await self._cu_reautentificare(self._obtine_lista_poduri)
         if not pods:
             raise EroareParsare("Nu există POD-uri disponibile în contul DEER")
         return self.utilizator.lower()
 
     async def async_obtine_instantaneu_minim(self) -> InstantaneuFurnizor:
-        conturi = await self._obtine_conturi_minime()
+        conturi = await self._cu_reautentificare(self._obtine_conturi_minime)
 
         return InstantaneuFurnizor(
             furnizor=self.cheie_furnizor,
@@ -501,6 +521,9 @@ class ClientFurnizorDeer(ClientFurnizor):
         return await self.async_obtine_instantaneu_complet()
 
     async def async_obtine_instantaneu_complet(self) -> InstantaneuFurnizor:
+        return await self._cu_reautentificare(self._obtine_instantaneu_complet)
+
+    async def _obtine_instantaneu_complet(self) -> InstantaneuFurnizor:
         pods = await self._obtine_lista_poduri()
         conturi: list[ContUtilitate] = []
         consumuri: list[ConsumUtilitate] = []

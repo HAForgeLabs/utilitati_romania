@@ -123,6 +123,7 @@ def _elibereaza_sesiune_dedicata(sesiune: aiohttp.ClientSession) -> None:
 FURNIZOR_OPTIONS: list[SelectOptionDict] = [
     {"value": cheie, "label": clasa.nume_prietenos}
     for cheie, clasa in FURNIZORI.items()
+    if cheie != "aparegio"
 ]
 
 
@@ -174,7 +175,7 @@ def _eroare_formular_yellowgrid(client: Any, error: Exception) -> str:
 
 class FluxConfigurareUtilitatiRomania(config_entries.ConfigFlow, domain=DOMENIU):
     VERSION = 1
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     @staticmethod
     @callback

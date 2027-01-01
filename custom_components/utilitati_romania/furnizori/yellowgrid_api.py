@@ -13,6 +13,8 @@ from urllib.parse import quote
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+TZ_ROMANIA = ZoneInfo("Europe/Bucharest")
+
 import aiohttp
 
 from ..exceptions import EroareAutentificare, EroareConectare, EroareParsare
@@ -96,7 +98,7 @@ def numar_api(value: Any) -> float | None:
 
 
 def interval_zi_romania(acum: datetime | None = None) -> tuple[str, str]:
-    tz = ZoneInfo("Europe/Bucharest")
+    tz = TZ_ROMANIA
     local = (acum or datetime.now(tz)).astimezone(tz)
     inceput = local.replace(hour=0, minute=0, second=0, microsecond=0)
     sfarsit = (inceput + timedelta(days=1)).astimezone(timezone.utc) - timedelta(milliseconds=1)

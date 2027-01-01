@@ -1,4 +1,4 @@
-const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.10";
+const UTILITATI_ROMANIA_FRONTEND_VERSION = "1.19.11b1";
 
 class UtilitatiRomaniaFacturiCard extends HTMLElement {
   setConfig(config) {
@@ -977,21 +977,28 @@ class UtilitatiRomaniaFacturiCard extends HTMLElement {
     const terms = this._readingTerms(location, provider);
 
     const controls = [];
-
-    if (providerKey === "hidroelectrica") {
-      const base = sensorObject.replace(/_citire_permisa$/, "");
-      const numberEntityId = `number.${base}_index_energie_electrica`;
-      const buttonEntityId = `button.${base}_trimite_index`;
-      const currentEntityId = `sensor.${base}_index_energie_electrica`;
-      controls.push({
-        key: `${providerKey}_${provider.id_cont || base}`,
-        label: "Index de transmis",
-        numberEntityId,
-        buttonEntityId,
-        currentEntityId,
-      });
-      return controls;
+    if (["hidroelectrica", "myelectrica", "apa_canal", "engie"].includes(providerKey)) {
+      const entryId = String(provider?.entry_id || "");
+      const idCont = String(provider?.id_cont ?? "");
+      if (!entryId || !idCont) return [];
+      const matches = (obj, domain) => {
+        const attrs = obj?.attributes || {};
+        return obj?.entity_id?.startsWith(domain + ".") &&
+          attrs.furnizor === providerKey && String(attrs.entry_id) === entryId &&
+          String(attrs.id_cont) === idCont && attrs.control_kind === "index";
+      };
+      const numbers = Object.values(states).filter(obj => matches(obj, "number"));
+      const buttons = Object.values(states).filter(obj => matches(obj, "button"));
+      if (numbers.length !== 1 || buttons.length !== 1) return [];
+      const current = Object.values(states).find(obj => obj.entity_id?.startsWith("sensor.") &&
+        String(obj.attributes?.id_cont ?? "") === idCont &&
+        obj.attributes?.furnizor === providerKey && String(obj.attributes?.entry_id) === entryId &&
+        ["index_contor", "ultimul_index", "index_energie_electrica"].includes(obj.attributes?.control_sensor_key));
+      return [{key: entryId + "_" + idCont, providerKey, label: "Index de transmis",
+        numberEntityId: numbers[0].entity_id, buttonEntityId: buttons[0].entity_id,
+        currentEntityId: current?.entity_id || null}];
     }
+
 
     if (providerKey === "eon") {
       const base = sensorObject.replace(/_citire_permisa$/, "");
@@ -1096,40 +1103,6 @@ class UtilitatiRomaniaFacturiCard extends HTMLElement {
           return stateObj.entity_id.includes(base) || this._textMatchesAny(text, terms);
         });
         if (injectionNumber && buttonEntity) controls.push({ key: `${providerKey}_${provider.id_cont || base}_injectie`, providerKey, label: "Index energie livrată", numberEntityId: injectionNumber.entity_id, buttonEntityId: buttonEntity.entity_id, currentEntityId: injectionCurrent?.entity_id || null });
-      }
-      return controls;
-    }
-
-    if (providerKey === "myelectrica") {
-      const parts = sensorObject.split("_");
-      const slug = parts.slice(3, -1).join("_");
-      const numberEntityId = `number.utilitati_romania_myelectrica_${slug}_index_contor`;
-      const numberEntity = states[numberEntityId] || null;
-      let currentEntity = Object.values(states).find((stateObj) => {
-        if (!stateObj.entity_id.startsWith("sensor.")) return false;
-        const attrs = stateObj.attributes || {};
-        return String(attrs.id_cont ?? "") === String(provider.id_cont ?? "") && (stateObj.entity_id.includes("index_contor") || this._entityFriendlyText(stateObj).includes("index contor"));
-      });
-      if (!currentEntity) {
-        currentEntity = Object.values(states).find((stateObj) => {
-          if (!stateObj.entity_id.startsWith("sensor.")) return false;
-          const text = this._entityFriendlyText(stateObj);
-          return this._textMatchesAny(text, terms) && (text.includes("index contor") || text.includes("index"));
-        });
-      }
-      const buttonEntity = Object.values(states).find((stateObj) => {
-        if (!stateObj.entity_id.startsWith("button.")) return false;
-        const text = this._entityFriendlyText(stateObj);
-        return text.includes("trimite index") && this._textMatchesAny(text, terms);
-      });
-      if (numberEntity && buttonEntity) {
-        controls.push({
-          key: `${providerKey}_${provider.id_cont || slug}`,
-          label: "Index de transmis",
-          numberEntityId,
-          buttonEntityId: buttonEntity.entity_id,
-          currentEntityId: currentEntity?.entity_id || null,
-        });
       }
       return controls;
     }
@@ -2098,7 +2071,7 @@ _buildProviderRefreshButton(provider) {
             console.error("Nu am putut descărca factura Apă Alba", err);
             alert(err.message || "Descărcarea facturii a eșuat.");
           });
-        } else window.open(url, "_blank", "noopener");
+        } else if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener");
       });
     });
     root.querySelectorAll(".refresh-btn[data-refresh-entity]").forEach((button) => {
@@ -2384,7 +2357,19 @@ _buildProviderRefreshButton(provider) {
               }
             }
 
-            await this._hass.callService("number", "set_value", {
+            if (["hidroelectrica", "myelectrica", "engie", "apa_canal"].includes(providerKey)) {
+          const entry = String(wrapper?.getAttribute("data-entry-id") || "");
+          const contract = String(wrapper?.getAttribute("data-id-cont") || "");
+          const matches = (id) => {
+            const attrs = this._hass.states[id]?.attributes || {};
+            return entry && contract && attrs.furnizor === providerKey &&
+              String(attrs.entry_id) === entry && String(attrs.id_cont) === contract &&
+              attrs.control_kind === "index";
+          };
+          if (!matches(numberEntityId) || !matches(buttonEntityId))
+            throw new Error("Contractul nu poate fi identificat în siguranță. Reîncarcă pagina.");
+        }
+        await this._hass.callService("number", "set_value", {
               entity_id: numberEntityId,
               value: numericValue,
             });

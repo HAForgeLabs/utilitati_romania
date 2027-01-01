@@ -78,7 +78,7 @@ def _log_temporar(*_args, **_kwargs) -> None:
     return None
 
 
-_FRONTEND_VERSION = "1.19.10"
+_FRONTEND_VERSION = "1.19.11b1"
 _LOVELACE_RESOURCE_BASE_URL = "/utilitati_romania/utilitati_romania-card.js"
 _PANEL_RESOURCE_BASE_URL = "/utilitati_romania/utilitati-romania-panel.js"
 _LOVELACE_RESOURCE_URL = f"{_LOVELACE_RESOURCE_BASE_URL}?v={_FRONTEND_VERSION}"
@@ -1028,32 +1028,17 @@ def _async_ensure_services(hass: HomeAssistant) -> None:
         if index_value < 0:
             raise ValueError("Valoarea indexului introdus nu poate fi negativă.")
 
-        coordonator = None
-        for value in hass.data.get(DOMENIU, {}).values():
-            if not isinstance(value, CoordonatorUtilitatiRomania):
-                continue
-            data = getattr(value, "data", None)
-            if data is None or getattr(data, "furnizor", None) != provider:
-                continue
-            if entry_id and getattr(value.intrare, "entry_id", None) != entry_id:
-                continue
-            coordonator = value
-            break
-
-        if coordonator is None or getattr(coordonator, "data", None) is None:
-            nume_furnizor = {"engie": "ENGIE", "apa_canal": "Apă Canal Sibiu", "hidro_prahova": "Hidro Prahova"}[provider]
-            raise ValueError(f"Nu am găsit intrarea {nume_furnizor} pentru transmiterea indexului.")
-
-        cont_selectat = None
-        for cont in getattr(coordonator.data, "conturi", []) or []:
-            cont_id = str(getattr(cont, "id_cont", "") or "").strip()
-            contract_id = str(getattr(cont, "id_contract", "") or "").strip()
-            if id_cont and cont_id == id_cont:
-                cont_selectat = cont
-                break
-            if id_contract and contract_id == id_contract:
-                cont_selectat = cont
-                break
+        # Nu selectăm prima intrare sau primul contract cu o adresă similară.
+        coordonator = hass.data.get(DOMENIU, {}).get(entry_id)
+        if (not entry_id or not isinstance(coordonator, CoordonatorUtilitatiRomania)
+                or coordonator.data is None or coordonator.data.furnizor != provider):
+            raise ValueError("Intrarea furnizorului nu este identificată în mod unic.")
+        candidates = [
+            cont for cont in coordonator.data.conturi
+            if (not id_cont or str(cont.id_cont or "").strip() == id_cont)
+            and (not id_contract or str(cont.id_contract or "").strip() == id_contract)
+        ] if id_cont or id_contract else []
+        cont_selectat = candidates[0] if len(candidates) == 1 else None
 
         if cont_selectat is None:
             nume_furnizor = {"engie": "ENGIE", "apa_canal": "Apă Canal Sibiu", "hidro_prahova": "Hidro Prahova"}[provider]
@@ -1505,22 +1490,123 @@ async def _async_curata_intrare_apa_brasov(hass: HomeAssistant, entry: ConfigEnt
         except Exception:
             _LOGGER.debug("Nu am putut actualiza numele device-ului Apă Brașov", exc_info=True)
 
+async def _async_migrare_v3(hass, entry, snapshot):
+    """Migrează numai identificatorii vechi, păstrând entity_id și device ID."""
+    provider = entry.data.get(CONF_FURNIZOR)
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    entities = list(er.async_entries_for_config_entry(registry, entry.entry_id))
+    if provider == "myelectrica":
+        by_slug = {}
+        for cont in snapshot.conturi:
+            alias = alias_loc_myelectrica(cont.nume, cont.adresa, cont.id_cont)
+            slug = slug_loc_myelectrica(cont.id_cont, alias, cont.adresa)
+            by_slug.setdefault(f"{entry.entry_id}_myelectrica_{slug}_trimite_index", []).append(cont)
+        for entity in entities:
+            if entity.domain != "button" or entity.platform != DOMENIU:
+                continue
+            candidates = by_slug.get(entity.unique_id, [])
+            if not candidates:
+                continue
+            device = devices.async_get(entity.device_id) if entity.device_id else None
+            if device:
+                candidates = [c for c in candidates if
+                    (DOMENIU, f"{entry.entry_id}_myelectrica_{c.id_cont}") in device.identifiers]
+            if len(candidates) != 1:
+                _LOGGER.warning("Migrare buton myElectrica ambiguă; nu se asociază automat")
+                continue
+            target = f"{entry.entry_id}_myelectrica_{candidates[0].id_cont}_trimite_index"
+            if target != entity.unique_id and not registry.async_get_entity_id("button", DOMENIU, target):
+                registry.async_update_entity(entity.entity_id, new_unique_id=target)
+        return
+    if provider != "orange":
+        return
+    from .furnizori.orange import _id_abonat_orange, _mascheaza_numar_in_text
+    from .grupare_facturi import async_salveaza_grupari_facturi
+    from .locuri_ignorate import async_salveaza_locuri_ignorate, construieste_cheie_loc_consum
+    from .facturi_status_manual import async_salveaza_statusuri_facturi_manuale
+
+    candidates = [(str(c.date_brute.get("msisdn") or ""), _id_abonat_orange(c.date_brute), c)
+                  for c in snapshot.conturi]
+    targets = [target for _, target, _ in candidates]
+    mapping = {old: (target, cont) for old, target, cont in candidates
+               if old and target and old != target and targets.count(target) == 1}
+    if not mapping:
+        return
+    await async_incarca_grupari_facturi(hass)
+    await async_incarca_locuri_ignorate(hass)
+    await async_incarca_statusuri_facturi_manuale(hass)
+    cache = hass.data[DOMENIU]
+    for old, (target, cont) in mapping.items():
+        old_prefix = f"{entry.entry_id}_orange_{old}"
+        new_prefix = f"{entry.entry_id}_orange_{target}"
+        cont.id_cont = target
+        cont.nume = _mascheaza_numar_in_text(cont.nume, old)
+        cont.adresa = _mascheaza_numar_in_text(cont.adresa, old) or None
+        device = devices.async_get_device(identifiers={(DOMENIU, old_prefix)})
+        if device and not devices.async_get_device(identifiers={(DOMENIU, new_prefix)}):
+            identifiers = (set(device.identifiers) - {(DOMENIU, old_prefix)}) | {(DOMENIU, new_prefix)}
+            devices.async_update_device(device.id, new_identifiers=identifiers, name=f"Orange - {cont.nume}")
+        for entity in entities:
+            if entity.platform != DOMENIU or not entity.unique_id.startswith(old_prefix + "_"):
+                continue
+            new = new_prefix + entity.unique_id[len(old_prefix):]
+            if not registry.async_get_entity_id(entity.domain, DOMENIU, new):
+                registry.async_update_entity(entity.entity_id, new_unique_id=new)
+        for invoice in snapshot.facturi:
+            if invoice.id_cont == old:
+                invoice.id_cont = target
+                invoice.titlu = _mascheaza_numar_in_text(invoice.titlu, old)
+                if invoice.id_factura == f"orange_{old}_ultima":
+                    invoice.id_factura = f"orange_{target}_ultima"
+        for consum in snapshot.consumuri:
+            if consum.id_cont == old:
+                consum.id_cont = target
+                if isinstance(consum.valoare, str) and consum.cheie == "nume_abonament":
+                    consum.valoare = _mascheaza_numar_in_text(consum.valoare, old)
+        def move(values, previous, current):
+            if previous in values:
+                values.setdefault(current, values.pop(previous))
+        prefix = f"{entry.entry_id}:orange:"
+        move(cache["_grupari_facturi"], prefix + old, prefix + target)
+        move(cache["_locuri_consum_ignorate"],
+             construieste_cheie_loc_consum(entry.entry_id, "orange", old),
+             construieste_cheie_loc_consum(entry.entry_id, "orange", target))
+        values = cache["_status_facturi_manual"]
+        for key in list(values):
+            if key.startswith(prefix + old + ":"):
+                suffix = key[len(prefix + old + ":"):]
+                if suffix == f"orange_{old}_ultima":
+                    suffix = f"orange_{target}_ultima"
+                move(values, key, prefix + target + ":" + suffix)
+    await async_salveaza_grupari_facturi(hass)
+    await async_salveaza_locuri_ignorate(hass)
+    await async_salveaza_statusuri_facturi_manuale(hass)
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrează o singură dată credențialele și identificatorii vechi."""
     if entry.version != 1:
         return False
-    if entry.minor_version >= 2:
+    if entry.minor_version >= 3:
         return True
     data = dict(entry.data)
     options = dict(entry.options)
-    for key in ("utilizator", "parola"):
-        if key in options:
-            data[key] = options.pop(key)
     hass.data.setdefault(DOMENIU, {})
     snapshot = await _async_load_startup_snapshot(hass, entry.entry_id)
-    if snapshot is not None:
-        await _migrare_unique_ids(hass, entry, snapshot)
-    hass.config_entries.async_update_entry(entry, data=data, options=options, minor_version=2)
+    if entry.minor_version < 2:
+        for key in ("utilizator", "parola"):
+            if key in options:
+                data[key] = options.pop(key)
+        if snapshot is not None:
+            await _migrare_unique_ids(hass, entry, snapshot)
+    if data.get(CONF_FURNIZOR) in {"orange", "myelectrica"}:
+        if snapshot is not None:
+            await _async_migrare_v3(hass, entry, snapshot)
+            await _async_save_startup_snapshot(hass, entry.entry_id, snapshot)
+        else:
+            data["_ur_migration_pending"] = True
+    hass.config_entries.async_update_entry(entry, data=data, options=options, minor_version=3)
     return True
 
 
@@ -1578,6 +1664,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             raise
         if coordonator.data is not None:
             await _async_save_startup_snapshot(hass, entry.entry_id, coordonator.data)
+
+    if entry.data.get("_ur_migration_pending") and coordonator.data is not None:
+        await _async_migrare_v3(hass, entry, coordonator.data)
+        await _async_save_startup_snapshot(hass, entry.entry_id, coordonator.data)
+        migrated_data = dict(entry.data)
+        migrated_data.pop("_ur_migration_pending", None)
+        hass.config_entries.async_update_entry(entry, data=migrated_data)
 
     # Apă Brașov are separat un device de furnizor și device-uri pentru locații.
     # Nu modificăm automat titlul config entry-ului după datele primei locații,

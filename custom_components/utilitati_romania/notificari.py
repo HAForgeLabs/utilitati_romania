@@ -401,7 +401,7 @@ class ManagerNotificari:
                 "tip": tip,
                 "titlu": titlu,
                 "mesaj": mesaj,
-                "data": extra,
+                "data": {k: v for k, v in extra.items() if k != "date_brute"},
                 "cheie": cheie,
             },
         )

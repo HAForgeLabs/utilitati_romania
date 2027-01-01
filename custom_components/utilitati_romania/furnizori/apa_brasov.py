@@ -495,7 +495,6 @@ def _extrage_plati(pagina: str, loccons_id: str) -> list[dict[str, Any]]:
             "date": data_plata,
             "amount": suma,
             "currency": "RON",
-            "raw": rand,
         }
         plati.append(plata)
     return plati

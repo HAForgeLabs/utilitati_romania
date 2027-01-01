@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 import base64
 import logging
+import re
 from typing import Any
 from uuid import NAMESPACE_DNS, uuid4, uuid5
 
@@ -70,6 +71,24 @@ def _mascheaza_msisdn(valoare: Any) -> str:
     if len(text) <= 4:
         return "***"
     return f"***{text[-4:]}"
+
+
+def _id_abonat_orange(subscriber: dict) -> str:
+    msisdn = _text(subscriber.get("msisdn"))
+    for field in ("subscriberId", "profileId"):
+        value = _text(subscriber.get(field))
+        if value and value != msisdn:
+            return value
+    return ""
+
+
+def _mascheaza_numar_in_text(value: Any, msisdn: str) -> str:
+    text = _text(value)
+    if msisdn:
+        text = text.replace(msisdn, _mascheaza_msisdn(msisdn))
+    # Also handle formatting variants of phone numbers in descriptive fields.
+    return re.sub(r"(?<!\d)(?:\+?40[ .-]?)?0?7(?:[ .-]?\d){8}(?!\d)",
+                  lambda match: _mascheaza_msisdn(re.sub(r"\D", "", match.group())), text)
 
 
 def _orange_diag(etapa: str, date: dict[str, Any]) -> None:
@@ -570,22 +589,25 @@ class ClientFurnizorOrange(ClientFurnizor):
 
     def _mapeaza_conturi(self, date_brute: dict[str, Any]) -> list[ContUtilitate]:
         conturi: list[ContUtilitate] = []
-        for subscriber in date_brute.get("subscribers", []) or []:
+        subscribers = date_brute.get("subscribers", []) or []
+        identifiers = [_id_abonat_orange(subscriber) for subscriber in subscribers]
+        for subscriber in subscribers:
             msisdn = _text(subscriber.get("msisdn"))
-            if not msisdn:
+            identificator = _id_abonat_orange(subscriber)
+            if not identificator or identifiers.count(identificator) != 1:
                 continue
-            nume_abonament = _text(subscriber.get("subscriptionName"))
-            tip_afisat = _text(subscriber.get("subscriberTypeDisplayName"))
-            nume = f"{msisdn}"
+            nume_abonament = _mascheaza_numar_in_text(subscriber.get("subscriptionName"), msisdn)
+            tip_afisat = _mascheaza_numar_in_text(subscriber.get("subscriberTypeDisplayName"), msisdn)
+            nume = _mascheaza_msisdn(msisdn) or "Serviciu Orange"
             if nume_abonament:
-                nume = f"{msisdn} - {nume_abonament}"
+                nume = f"{nume} - {nume_abonament}"
             conturi.append(
                 ContUtilitate(
-                    id_cont=msisdn,
+                    id_cont=identificator,
                     nume=nume,
                     tip_cont=tip_afisat or _text(subscriber.get("subscriberType")) or None,
-                    id_contract=_text(subscriber.get("profileId")) or None,
-                    adresa=_formateaza_adresa_orange(subscriber) or None,
+                    id_contract=_text(subscriber.get("profileId")) if _text(subscriber.get("profileId")) != msisdn else None,
+                    adresa=_mascheaza_numar_in_text(_formateaza_adresa_orange(subscriber), msisdn) or None,
                     stare=_text(subscriber.get("status")) or None,
                     tip_utilitate="telecom",
                     tip_serviciu="abonament" if _subscriber_facturabil(subscriber) else "prepay",
@@ -596,7 +618,7 @@ class ClientFurnizorOrange(ClientFurnizor):
 
     def _mapeaza_facturi(self, date_brute: dict[str, Any], conturi: list[ContUtilitate]) -> list[FacturaUtilitate]:
         facturi: list[FacturaUtilitate] = []
-        conturi_dupa_id = {cont.id_cont: cont for cont in conturi}
+        conturi_dupa_id = {_text(cont.date_brute.get("msisdn")): cont for cont in conturi if _text(cont.date_brute.get("msisdn"))}
         invoice_infos = date_brute.get("invoice_infos", {}) or {}
         istoric_pe_customer = _istoric_facturi_dupa_msisdn(date_brute.get("invoice_history", {}) or {})
 
@@ -604,6 +626,9 @@ class ClientFurnizorOrange(ClientFurnizor):
 
         for msisdn, raspuns in invoice_infos.items():
             if not isinstance(raspuns, dict):
+                continue
+            cont = conturi_dupa_id.get(msisdn)
+            if cont is None:
                 continue
             data = raspuns.get("data") if isinstance(raspuns.get("data"), dict) else {}
             invoice_info = data.get("invoiceInfo") if isinstance(data.get("invoiceInfo"), dict) else {}
@@ -615,7 +640,7 @@ class ClientFurnizorOrange(ClientFurnizor):
             if not reference and istoric_curent:
                 reference = _text(istoric_curent.get("reference"))
             if not reference:
-                reference = f"orange_{msisdn}_ultima"
+                reference = f"orange_{cont.id_cont}_ultima"
 
             valoare = _float_sigur(invoice_info.get("lastBillIssuedAmount"))
             if valoare is None and istoric_curent:
@@ -646,7 +671,6 @@ class ClientFurnizorOrange(ClientFurnizor):
             facturi_vazute.add(cheie_factura)
 
             stare = _stare_factura(rest_plata, data_scadenta, istoric_curent)
-            cont = conturi_dupa_id.get(msisdn)
             raw = {
                 "invoice_info": invoice_info,
                 "last_bill": last_bill,
@@ -661,14 +685,14 @@ class ClientFurnizorOrange(ClientFurnizor):
             facturi.append(
                 FacturaUtilitate(
                     id_factura=reference,
-                    titlu=f"Factura Orange {msisdn}",
+                    titlu=f"Factura Orange {_mascheaza_msisdn(msisdn)}",
                     valoare=valoare,
                     moneda="RON",
                     data_emitere=data_emitere,
                     data_scadenta=data_scadenta,
                     stare=stare,
                     categorie="consum",
-                    id_cont=msisdn,
+                    id_cont=cont.id_cont,
                     id_contract=getattr(cont, "id_contract", None) if cont else None,
                     tip_utilitate="telecom",
                     tip_serviciu="abonament",
@@ -696,9 +720,9 @@ class ClientFurnizorOrange(ClientFurnizor):
 
             consumuri.extend(
                 [
-                    ConsumUtilitate("subscriber_id", _text(raw.get("subscriberId")), None, id_cont=cont.id_cont, tip_utilitate="telecom", tip_serviciu=cont.tip_serviciu),
-                    ConsumUtilitate("profile_id", _text(raw.get("profileId")), None, id_cont=cont.id_cont, tip_utilitate="telecom", tip_serviciu=cont.tip_serviciu),
-                    ConsumUtilitate("nume_abonament", _text(raw.get("subscriptionName")), None, id_cont=cont.id_cont, tip_utilitate="telecom", tip_serviciu=cont.tip_serviciu),
+                    ConsumUtilitate("subscriber_id", _mascheaza_numar_in_text(raw.get("subscriberId"), _text(raw.get("msisdn"))), None, id_cont=cont.id_cont, tip_utilitate="telecom", tip_serviciu=cont.tip_serviciu),
+                    ConsumUtilitate("profile_id", _mascheaza_numar_in_text(raw.get("profileId"), _text(raw.get("msisdn"))), None, id_cont=cont.id_cont, tip_utilitate="telecom", tip_serviciu=cont.tip_serviciu),
+                    ConsumUtilitate("nume_abonament", _mascheaza_numar_in_text(raw.get("subscriptionName"), _text(raw.get("msisdn"))), None, id_cont=cont.id_cont, tip_utilitate="telecom", tip_serviciu=cont.tip_serviciu),
                     ConsumUtilitate("status_serviciu", _text(raw.get("status")), None, id_cont=cont.id_cont, tip_utilitate="telecom", tip_serviciu=cont.tip_serviciu),
                 ]
             )

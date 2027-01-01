@@ -119,7 +119,7 @@ class ClientApiComprest:
         except TimeoutError as err:
             raise EroareConectareComprest("Timeout la Comprest") from err
 
-    async def _get_json(self, url: str, *, params: dict[str, Any], referer: str) -> dict[str, Any]:
+    async def _get_json(self, url: str, *, params: dict[str, Any], referer: str, retry: bool = True) -> dict[str, Any]:
         if not self._autentificat:
             await self.async_login()
 
@@ -132,9 +132,12 @@ class ClientApiComprest:
             ) as raspuns:
                 text = await raspuns.text()
                 if raspuns.status in (401, 403):
+                    raspuns.release()
                     self._autentificat = False
+                    if not retry:
+                        raise EroareConectareComprest("Cererea a fost refuzată și după reautentificare.")
                     await self.async_login()
-                    return await self._get_json(url, params=params, referer=referer)
+                    return await self._get_json(url, params=params, referer=referer, retry=False)
                 if raspuns.status >= 400:
                     raise EroareRaspunsComprest(f"Comprest a returnat HTTP {raspuns.status} pentru {url}: {text[:300]}")
                 try:
